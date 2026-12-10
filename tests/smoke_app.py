@@ -55,6 +55,8 @@ def upload(base: str, audio: Path):
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # the log is UTF-8; a Windows pipe is not
+        stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--audio", required=True, type=Path)
     parser.add_argument("--expect", required=True, help="a word the transcript must contain")

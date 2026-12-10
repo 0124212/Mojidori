@@ -93,6 +93,7 @@ def test_transcribe_flow(client, jobs, queue_file):
     download = client.get("/api/files/talk/talk.srt")
     assert download.status_code == 200
     assert "attachment" in download.headers["Content-Disposition"]
+    download.close()
     assert client.get("/api/files/talk/..%2F..%2Fsettings.json").status_code == 404
 
     plain = client.get("/api/pack?folder=talk&file=talk_transcript.txt&prompt=none")
@@ -103,6 +104,19 @@ def test_transcribe_flow(client, jobs, queue_file):
 
     assert client.delete("/api/transcripts/talk").status_code == 200
     assert client.get("/api/transcripts").get_json() == []
+
+
+def test_delete_of_a_file_in_use_is_reported(client, jobs, queue_file, monkeypatch):
+    queue_file("talk.wav")
+    client.post("/api/transcribe", json={})
+    jobs.wait(5)
+
+    def locked(path):
+        raise PermissionError(32, "The process cannot access the file", str(path))
+    monkeypatch.setattr(app_module.shutil, "rmtree", locked)
+    r = client.delete("/api/transcripts/talk")
+    assert r.status_code == 409 and "Close any program" in r.get_json()["error"]
+    assert [t["name"] for t in client.get("/api/transcripts").get_json()] == ["talk"]
 
 
 def test_transcribe_can_be_limited_to_named_files(client, jobs, queue_file):

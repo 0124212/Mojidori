@@ -50,6 +50,8 @@ OPENAI_USD_PER_MIN = 0.006
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 VIEWABLE = {".txt", ".srt", ".vtt", ".md"}
 DOWNLOADABLE = VIEWABLE | {".json"}
+# Windows refuses to delete a file that another program has open.
+IN_USE = "Could not delete {name}. Close any program that has it open and try again."
 
 
 def _ping_when_done(done: int, failed: int, total: int, cancelled: bool) -> None:
@@ -264,7 +266,10 @@ def api_queue_delete(filename):
         return jsonify(error="not found"), 404
     if jobs.running:
         return jsonify(error="A transcription is running. Stop it first."), 409
-    target.unlink()
+    try:
+        target.unlink()
+    except OSError:
+        return jsonify(error=IN_USE.format(name=filename)), 409
     return jsonify(deleted=filename)
 
 
@@ -384,7 +389,10 @@ def api_transcript(name):
     if request.method == "DELETE":
         if jobs.running:
             return jsonify(error="A transcription is running. Stop it first."), 409
-        shutil.rmtree(folder)
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            return jsonify(error=IN_USE.format(name=name)), 409
         return jsonify(deleted=name)
     txt = _transcript_file(folder)
     if txt is None:

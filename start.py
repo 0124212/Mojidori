@@ -46,6 +46,18 @@ BANNER = r"""
 """
 
 
+PLAIN_BANNER = "\n  MOJIDORI - catch every word\n"
+
+
+def banner() -> str:
+    """The boxed banner, or a plain one where the console cannot show it."""
+    try:
+        BANNER.encode(sys.stdout.encoding or "utf-8")
+        return BANNER
+    except (UnicodeError, LookupError):
+        return PLAIN_BANNER
+
+
 def check_python():
     v = sys.version_info
     if v < MIN_PYTHON:
@@ -203,7 +215,7 @@ def main():
 
     bootstrapped = bool(os.environ.get(BOOTSTRAPPED))
     if not bootstrapped:
-        print(BANNER)
+        print(banner())
     check_python()
 
     python = sys.executable
