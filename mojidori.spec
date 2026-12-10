@@ -1,24 +1,51 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller bundle for Mojidori (Windows EXE).
-Built automatically by .github/workflows/build-exe.yml — never build by hand.
-Single-folder bundle: everything the app needs sits next to the EXE,
-so queue/ and processed/ live beside it, fully portable.
+"""PyInstaller bundle for Mojidori.
+
+Built by .github/workflows/build-exe.yml. To build by hand:
+
+    pip install -r requirements.txt pyinstaller
+    pyinstaller mojidori.spec --noconfirm
+
+Single-folder bundle: the speech engine and FFmpeg travel inside it, and
+queue/, processed/ and settings live beside the executable, so the folder is
+portable. The classic Whisper engine (PyTorch) is bundled only if it happens
+to be installed in the build environment.
 """
 from PyInstaller.utils.hooks import collect_all
 
-whisper_datas, whisper_binaries, whisper_hidden = collect_all('whisper')
+datas = [
+    ('templates', 'templates'),
+    ('static', 'static'),
+    ('prompt_cheat_sheet.md', '.'),
+    ('prompt_condensed_notes.md', '.'),
+    ('prompt_descriptive_summary.md', '.'),
+]
+binaries = []
+hiddenimports = []
+
+REQUIRED = ['faster_whisper', 'ctranslate2', 'tokenizers', 'onnxruntime', 'av',
+            'imageio_ffmpeg', 'huggingface_hub']
+OPTIONAL = ['whisper', 'groq', 'openai']
+
+for package in REQUIRED + OPTIONAL:
+    try:
+        d, b, h = collect_all(package)
+    except Exception:
+        if package in REQUIRED:
+            raise
+        continue
+    if package in REQUIRED and not (d or b or h):
+        raise SystemExit(f"{package} is not installed; run: pip install -r requirements.txt")
+    datas += d
+    binaries += b
+    hiddenimports += h
 
 a = Analysis(
     ['start.py'],
     pathex=[],
-    binaries=whisper_binaries,
-    datas=whisper_datas + [
-        ('templates', 'templates'),
-        ('prompt_cheat_sheet.md', '.'),
-        ('prompt_condensed_notes.md', '.'),
-        ('prompt_descriptive_summary.md', '.'),
-    ],
-    hiddenimports=whisper_hidden,
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -41,7 +68,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,  # UPX trips antivirus heuristics; skip it
-    console=True,  # keep the console: it shows the URL + live status
+    console=True,  # keep the console: it shows the address and how to quit
 )
 
 coll = COLLECT(
