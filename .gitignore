@@ -52,3 +52,10 @@ models/
 *.pem
 credentials*
 secrets*
+
+# App data and build output
+archive/
+settings.json
+build/
+dist/
+.pytest_cache/

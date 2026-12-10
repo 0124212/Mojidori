@@ -1,26 +1,29 @@
 # Mojidori (文字取り) — catch every word
 
-Whisper-powered lecture transcription with a modern web UI. Works on **Windows, macOS, and Linux**.
+Free, open-source transcription for lectures, meetings and interviews. Drop in an audio or video file, press **Transcribe**, read the transcript. Everything runs on your own computer; nothing is uploaded unless you choose a cloud engine.
 
-Drop audio/video files → get clean, AI-ready transcripts.
+Works on **Windows, macOS and Linux**.
 
-## Install
+## Get started
 
-### Windows — the easy way (no Python, no setup)
+### Download (no Python, no setup)
 
-1. Go to **Releases** (right side of the GitHub page) and download `Mojidori-win64.zip`
-2. Unzip it anywhere
-3. Double-click **`Mojidori.exe`**
-4. Your browser opens with the app. Done.
+1. Open [**Releases**](https://github.com/0124212/Mojidori/releases/latest) and download the file for your computer:
+   - Windows: `Mojidori-win64.zip`
+   - macOS (Apple Silicon): `Mojidori-macos-arm64.zip`
+   - Linux: `Mojidori-linux-x86_64.tar.gz`
+2. Unpack it anywhere.
+3. Open the `Mojidori` folder and double-click **`Mojidori`** (`Mojidori.exe` on Windows).
 
-First transcription downloads the speech model once (~3 GB, automatic) — after that it's instant.
-Tip: paste a free [Groq key](https://console.groq.com/keys) in Engine settings to skip the download entirely and transcribe ~10× faster in the cloud.
+Your browser opens with the app. Keep the small console window open while you use it; close it to quit.
 
-### Windows — from source (double-click)
+The download includes the speech engine and FFmpeg. The first transcription fetches a speech model once (about 500 MB for the default quality); after that it works offline.
 
-Double-click **`START.bat`**. It installs Python/FFmpeg itself if they're missing, then opens the app.
+> **macOS:** the app is not signed with an Apple developer certificate, so macOS will refuse to open it the first time. Either run it from source (below), or clear the download flag once in Terminal: `xattr -dr com.apple.quarantine /path/to/Mojidori`.
 
-### macOS / Linux — one command
+### Run from source
+
+You need [Python 3.9 or newer](https://www.python.org/downloads/). Nothing else.
 
 ```bash
 git clone https://github.com/0124212/Mojidori.git
@@ -28,102 +31,124 @@ cd Mojidori
 python3 start.py
 ```
 
-Opens at **http://localhost:8080**. Python packages auto-install on first run; you only need FFmpeg (`brew install ffmpeg` / `sudo apt install ffmpeg`).
+Or double-click **`START.bat`** (Windows) or **`START.command`** (macOS).
 
-## Usage
-
-### Web UI (recommended)
+The first run creates a private environment in `.venv/` and installs the packages there (a minute or two); your system Python is left alone. Later runs start straight away.
 
 ```bash
-python start.py              # Default port 8080
-python start.py --port 9000  # Custom port
-python start.py --no-browser # Don't auto-open browser
+python start.py --port 9000   # use another port (a free one is picked if 8080 is taken)
+python start.py --no-browser  # don't open the browser
+python start.py --classic     # also install the classic Whisper engine (PyTorch, several GB)
 ```
 
-1. **Drop files** onto the web page (or click to browse)
-2. **Pick a preset** (Fast / Balanced / Best Quality)
-3. **Click Start** — watch real-time progress in the live console
-4. **Copy** any transcript with one click — optionally bundled with a study prompt, ready to paste into your AI
+## Using it
 
-Quality-of-life extras:
-- **👀 Watch mode** — tick the box in Queue and the app auto-starts whenever new files land. Drop & forget.
-- **📦 Auto-archive** — finished originals move to `archive/<ClassCode>/`, so the queue never double-processes.
-- **📱 Done ping** — set `NTFY_TOPIC` in `.env` and your phone buzzes when a long job finishes.
-- **💾 Settings memory** — provider, model, sliders, and toggles persist across restarts.
+1. **Drop files** anywhere on the page, or click to choose them.
+2. Pick the **language** (or leave it on Auto-detect) and a **quality**: Fast, Balanced or Best.
+3. Press **Transcribe**. A progress bar shows what is happening and how long is left. You can close the tab; the work continues and the page picks up where it was.
+4. Open a transcript to **read** it, **copy** it (optionally with a study prompt in front, ready to paste into an AI), or **download** it as text or subtitles.
 
-### CLI (legacy)
+Everything else lives behind **Settings**: the engine, a specific model, timestamps, audio clean-up, watch mode and your folders.
+
+### Quality levels
+
+Mojidori picks the model to match your computer, so every level finishes in reasonable time.
+
+| Quality | Without a graphics card | With an NVIDIA graphics card |
+|---------|------------------------|------------------------------|
+| Fast | `base` (150 MB) | `small` (500 MB) |
+| Balanced | `small` (500 MB) | `large-v3-turbo` (1.6 GB) |
+| Best | `large-v3-turbo` (1.6 GB) | `large-v3` (3 GB) |
+
+You can pin any model in Settings. An NVIDIA card is used only when the CUDA 12 and cuDNN 9 libraries are installed; otherwise Mojidori runs on the processor.
+
+On the processor, Mojidori computes in 32-bit floats because that gave the same result on every run in testing. 8-bit mode is about 1.5× faster and uses half the memory, but was not repeatable on the test machine; to try it, start Mojidori with the environment variable `MOJIDORI_CPU_COMPUTE=int8`.
+
+### Engines
+
+| Engine | Cost | Where the audio goes |
+|--------|------|----------------------|
+| **This computer** (default) | Free | Stays on your machine |
+| **Groq cloud** | Free with a [Groq key](https://console.groq.com/keys) | Sent to Groq; fastest |
+| **OpenAI cloud** | About $0.006 per minute | Sent to OpenAI |
+| **Classic Whisper** (optional) | Free | Stays on your machine; the original engine, about 4× slower |
+
+Paste a cloud key in Settings. It is checked first and saved only if it works.
+
+Classic Whisper is not installed by default because it needs PyTorch. Add it with `python start.py --classic`. It is not part of the downloadable app.
+
+### Extras
+
+- **Watch mode** — switch it on in Settings and, while the page is open, transcription starts by itself whenever new files appear in the `queue/` folder.
+- **Auto-archive** — finished originals move to `archive/`, so nothing is transcribed twice.
+- **Done ping** — set `NTFY_TOPIC` in `.env` and your phone buzzes when a long job finishes.
+- **Uncertain passages** — parts the model was unsure about are listed under the transcript with their timestamps.
+- **99 languages**, detected automatically or chosen by hand.
+
+## Where things are saved
+
+Next to the app (or in `~/Mojidori` if that folder is read-only). Settings has buttons that open each folder.
+
+```
+queue/         files waiting to be transcribed (you can also copy files here by hand)
+processed/     one folder per recording
+└── Week 1/
+    ├── Week 1_transcript.txt       the transcript
+    ├── Week 1.srt, Week 1.vtt      subtitles
+    ├── Week 1_transcript_raw.json  everything the model returned
+    └── Week 1_enhanced.wav         the cleaned-up audio
+archive/       originals, after they are transcribed
+settings.json  your choices
+.env           cloud keys, if you added any
+```
+
+Set the `MOJIDORI_HOME` environment variable to keep all of this somewhere else.
+
+## Study prompts
+
+The `prompt_*.md` files turn a transcript into study material. Pick one next to **Copy** and paste the result into the AI of your choice.
+
+- **Descriptive summary** — full detailed notes (open-book exams)
+- **Condensed notes** — high-yield study notes
+- **Cheat sheet** — an ultra-dense one-page reference
+
+## Supported formats
+
+MP3, MP4, WAV, M4A, FLAC, OGG, Opus, WebM, AVI, MOV, MKV, AAC, WMA, MPEG, AIFF, AMR, 3GP — anything FFmpeg can decode.
+
+## For developers
+
+```
+start.py               launcher: sets up .venv, then starts the web UI
+app.py                 Flask server and JSON API
+core.py                transcription engine (importable)
+jobs.py                the background transcription job
+paths.py               where data and bundled files live
+templates/, static/    the web UI (plain HTML, CSS and JavaScript; no build step)
+tests/                 pytest suite, plus smoke_app.py for end-to-end checks
+mojidori.spec          PyInstaller recipe for the downloadable app
+transcribe_lecture.py  command-line mode (legacy, needs the classic engine)
+transcribe_gui.py      tkinter GUI (legacy)
+```
+
+Run the tests:
 
 ```bash
-python start.py --cli
-# or directly:
-python transcribe_lecture.py -m large-v3 -l en
+pip install -r requirements.txt pytest
+python -m pytest tests
 ```
 
-## Features
+Build the downloadable app for your own platform:
 
-- **Free, always** — local engines cost $0 forever; Groq cloud tier is free too. Only OpenAI bills.
-- **Two local engines** — classic Whisper or faster-whisper (~4× quicker, same accuracy)
-- **Clean transcripts** — artifact cleanup, verify-flags on shaky segments, word counts, reading time
-- **Organized outputs** — `.txt` transcript + `.srt`/`.vtt` subtitles + raw JSON, per lecture
-- **Modern web UI** — drag & drop, presets, live terminal console
-- **Watch mode** — auto-starts when new files land in `queue/`
-- **Audio pipeline** — high-pass, mono, 16 kHz, 2-pass gain, limiter, verified by re-measure
-- **Batch processing** — whole queue in one run, originals auto-archived by class code
-- **10 languages** — auto-detect or specify manually
-
-## Model Sizes
-
-| Model | Speed | Quality | Use Case |
-|-------|-------|---------|----------|
-| `tiny` | Fastest | Low | Quick drafts |
-| `base` | Fast | Low-Med | |
-| `small` | Medium | Medium | Fast preset |
-| `medium` | Slow | Good | |
-| `large-v3` | Slowest | Best | Recommended |
-
-## Project Structure
-
-```
-Mojidori/
-├── start.py              # Universal launcher
-├── app.py                # Flask web UI server
-├── core.py               # Transcription engine (importable)
-├── transcribe_lecture.py # CLI mode (legacy)
-├── transcribe_gui.py     # tkinter GUI (legacy)
-├── templates/
-│   └── index.html        # Web UI
-├── queue/                # Drop files here
-├── processed/            # Output transcripts
-├── prompt_*.md           # AI prompt templates for post-processing
-└── requirements.txt
+```bash
+pip install -r requirements.txt pyinstaller
+pyinstaller mojidori.spec --noconfirm    # result: dist/Mojidori/
 ```
 
-## Output
+Pushing a tag such as `v0.3.0` makes GitHub Actions build, test and publish the app for all three platforms.
 
-Each lecture gets a folder under `processed/`:
-
-```
-processed/
-└── C188 Lecture 1/
-    ├── C188 Lecture 1_transcript.txt      # Formatted transcript
-    ├── C188 Lecture 1_transcript_raw.json # Full Whisper output
-    └── C188 Lecture 1_enhanced.wav        # Normalized audio (if enabled)
-```
-
-## Post-Processing with AI
-
-The `prompt_*.md` files are templates for turning transcripts into study materials:
-
-- **prompt_descriptive_summary.md** — Full detailed notes (open-book exams)
-- **prompt_condensed_notes.md** — High-yield study notes
-- **prompt_cheat_sheet.md** — Ultra-dense one-page reference
-
-Paste a transcript into your AI tool with one of these prompts for instant study materials.
-
-## Supported Formats
-
-MP3, MP4, WAV, M4A, FLAC, OGG, WebM, AVI, MOV, MKV, AAC, WMA, MPEG — anything FFmpeg can decode.
+The legacy command-line mode is still there: `python start.py --cli`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Free forever, open source.
+MIT — see [LICENSE](LICENSE). Free forever, open source. JetBrains Mono is bundled under the [SIL Open Font License](static/fonts/OFL.txt).

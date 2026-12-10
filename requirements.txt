@@ -1,17 +1,20 @@
-# Core — always installed
+# Everything the app needs. `python start.py` installs this for you.
+
+# Web UI
 flask>=3.0
 python-dotenv>=1.0
 
-# Transcription engine (local Whisper + faster-whisper)
-openai-whisper>=20231117
-faster-whisper>=1.0.0
-torch>=2.0.0
-torchaudio>=2.0.0
-numpy>=1.24.0
-ffmpeg-python>=0.2.0
+# Transcription on this computer (faster-whisper; no PyTorch needed)
+faster-whisper>=1.1.0
+tqdm>=4.60
+
+# Audio: pydub for the clean-up pipeline, plus a bundled FFmpeg so nothing
+# has to be installed system-wide
 pydub>=0.25.1
 audioop-lts>=0.2.1; python_version >= "3.13"
+imageio-ffmpeg>=0.5.1
+numpy>=1.24.0
 
-# Cloud providers (optional — only needed for Groq / OpenAI modes)
+# Cloud engines (only used if you pick Groq / OpenAI and add a key)
 groq>=0.9.0
 openai>=1.0.0

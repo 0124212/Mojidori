@@ -4,36 +4,40 @@ Mojidori — Flask web UI.
 Cross-platform: works identically on Windows, macOS, and Linux.
 """
 
+import json
+import logging
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
-import json
-import queue
 import threading
+import urllib.request
 import webbrowser
 from pathlib import Path
-from datetime import datetime
+from urllib.parse import urlparse
 
-from flask import Flask, render_template, request, jsonify, Response, send_from_directory
+from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
+import core
 from core import (
-    PRESETS, LANGUAGES, MODEL_SIZES, PROVIDERS,
-    get_audio_files, transcribe_file, transcribe_queue,
-    resolve_api_key, test_api_key, archive_original,
-    extract_class_code, maybe_ping_ntfy,
+    AUDIO_VIDEO_EXTENSIONS, LANGUAGES, MODEL_SIZES_GB, PROVIDERS, QUALITIES,
+    get_audio_files, resolve_api_key, test_api_key,
+)
+from jobs import JobManager
+from paths import (
+    ARCHIVE_DIR, DATA_DIR, ENV_FILE, PROCESSED_DIR, QUEUE_DIR, RESOURCE_DIR,
+    SETTINGS_FILE, ensure_dirs, safe_child,
 )
 
-app = Flask(__name__)
+app = Flask(__name__,
+            template_folder=str(RESOURCE_DIR / "templates"),
+            static_folder=str(RESOURCE_DIR / "static"))
 app.secret_key = os.urandom(24)
+app.config["LOCAL_ONLY"] = True
 
-BASE_DIR = Path(__file__).parent.resolve()
-QUEUE_DIR = BASE_DIR / "queue"
-PROCESSED_DIR = BASE_DIR / "processed"
-ARCHIVE_DIR = BASE_DIR / "archive"
-QUEUE_DIR.mkdir(exist_ok=True)
-PROCESSED_DIR.mkdir(exist_ok=True)
-ARCHIVE_DIR.mkdir(exist_ok=True)
+ensure_dirs()
 
 # Copy-with-prompt packs: id -> prompt file (allowlist, never user paths)
 PROMPTS = {
@@ -42,63 +46,237 @@ PROMPTS = {
     "summary": "prompt_descriptive_summary.md",
 }
 
-# SSE progress channels: one queue per client session
-_progress_channels: dict[str, queue.Queue] = {}
+OPENAI_USD_PER_MIN = 0.006
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+VIEWABLE = {".txt", ".srt", ".vtt", ".md"}
+DOWNLOADABLE = VIEWABLE | {".json"}
+# Windows refuses to delete a file that another program has open.
+IN_USE = "Could not delete {name}. Close any program that has it open and try again."
 
 
-def _make_channel() -> str:
-    import uuid
-    ch = uuid.uuid4().hex[:12]
-    _progress_channels[ch] = queue.Queue()
-    return ch
+def _ping_when_done(done: int, failed: int, total: int, cancelled: bool) -> None:
+    if total and not cancelled:
+        core.maybe_ping_ntfy("Transcription done", f"{done}/{total} files transcribed")
 
 
-def _emit(channel: str, event: str, data: str):
-    q = _progress_channels.get(channel)
-    if q:
-        q.put(f"event: {event}\ndata: {data}\n\n")
+jobs = JobManager(PROCESSED_DIR, ARCHIVE_DIR, on_finish=_ping_when_done)
 
 
-# ── Routes ──────────────────────────────────────────────────────────────
+# ── request guard ───────────────────────────────────────────────────────
+# The server only listens on this machine, but any web page the user visits
+# can still aim requests at 127.0.0.1. Refuse writes that come from another
+# site, and refuse hostnames that merely resolve to this machine.
+
+@app.before_request
+def _guard():
+    if app.config["LOCAL_ONLY"]:
+        if urlparse(f"//{request.host}").hostname not in LOOPBACK_HOSTS:
+            abort(403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("Origin")
+        if origin and urlparse(origin).netloc != request.host:
+            abort(403)
+
+
+# ── settings (saved next to the transcripts, shared by every browser) ───
+
+def _default_settings() -> dict:
+    return {
+        "provider": core.default_provider(),
+        "quality": "balanced",
+        "model": "auto",
+        "language": "Auto-detect",
+        "timestamps": True,
+        "segments": True,
+        "normalize": True,
+        "highpass": True,
+        "target_dbfs": None,
+        "watch": False,
+        "prompt": "none",
+    }
+
+
+def _clean_settings(raw: dict, base: dict) -> dict:
+    """Merge `raw` into `base`, keeping only known keys with valid values."""
+    out = dict(base)
+    if not isinstance(raw, dict):
+        return out
+    if raw.get("provider") in PROVIDERS:
+        out["provider"] = raw["provider"]
+    if raw.get("quality") in QUALITIES:
+        out["quality"] = raw["quality"]
+    if raw.get("language") in LANGUAGES:
+        out["language"] = raw["language"]
+    if raw.get("prompt") in PROMPTS or raw.get("prompt") == "none":
+        out["prompt"] = raw["prompt"]
+    for key in ("timestamps", "segments", "normalize", "highpass", "watch"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+    if "target_dbfs" in raw:
+        value = raw["target_dbfs"]
+        if value is None:
+            out["target_dbfs"] = None
+        elif isinstance(value, (int, float)) and not isinstance(value, bool) and -30 <= value <= -10:
+            out["target_dbfs"] = float(value)
+    if "model" in raw:
+        model = raw["model"]
+        out["model"] = model if model in PROVIDERS[out["provider"]]["models"] else "auto"
+    elif out["model"] not in PROVIDERS[out["provider"]]["models"]:
+        out["model"] = "auto"
+    return out
+
+
+def load_settings() -> dict:
+    defaults = _default_settings()
+    try:
+        raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defaults
+    settings = _clean_settings(raw, defaults)
+    if not core.engine_available(settings["provider"]):
+        settings["provider"] = defaults["provider"]
+        settings["model"] = "auto"
+    return settings
+
+
+def save_settings(changes: dict) -> dict:
+    settings = _clean_settings(changes, load_settings())
+    tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    os.replace(tmp, SETTINGS_FILE)
+    return settings
+
+
+# ── what this machine can do ────────────────────────────────────────────
+
+def _prompt_choices() -> list:
+    out = [{"id": "none", "title": "Transcript only"}]
+    for pid, fname in PROMPTS.items():
+        title = pid
+        try:
+            first = (RESOURCE_DIR / fname).read_text(encoding="utf-8").splitlines()[0]
+            title = first.lstrip("# ").strip() or pid
+        except (OSError, IndexError):
+            pass
+        out.append({"id": pid, "title": title})
+    return out
+
+
+def _providers_info() -> dict:
+    out = {}
+    for pid, p in PROVIDERS.items():
+        available = core.engine_available(pid)
+        on_device = not p["needs_key"]
+        out[pid] = {
+            "label": p["label"],
+            "blurb": p["blurb"],
+            "needs_key": p["needs_key"],
+            "available": available,
+            "models": p["models"],
+            "model_sizes": {m: MODEL_SIZES_GB.get(m) for m in p["models"]},
+            "recommended": {q: core.recommend_model(pid, q) for q in QUALITIES},
+            "key_url": p.get("key_url"),
+            "key_configured": bool(resolve_api_key(pid)) if p["needs_key"] else True,
+            "gpu": core.gpu_usable(pid) if (on_device and available) else False,
+            "cached": [m for m in p["models"] if core.model_cached(pid, m)]
+                      if (on_device and available) else p["models"],
+        }
+    return out
+
 
 @app.route("/")
 def index():
-    return render_template("index.html",
-                           presets=PRESETS,
-                           languages=list(LANGUAGES.keys()),
-                           models=MODEL_SIZES,
-                           providers=PROVIDERS)
+    return render_template("index.html")
+
+
+@app.route("/api/health")
+def api_health():
+    return jsonify(app="mojidori", running=jobs.running)
+
+
+@app.route("/api/system")
+def api_system():
+    return jsonify({
+        "providers": _providers_info(),
+        "languages": list(LANGUAGES.keys()),
+        "qualities": list(QUALITIES),
+        "prompts": _prompt_choices(),
+        "settings": load_settings(),
+        "ffmpeg": bool(core.find_ffmpeg()),
+        "data_dir": str(DATA_DIR),
+        "processed_dir": str(PROCESSED_DIR),
+        "openai_usd_per_min": OPENAI_USD_PER_MIN,
+        "can_open_folders": _is_local_request(),
+    })
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    if request.method == "POST":
+        return jsonify(save_settings(request.get_json(silent=True) or {}))
+    return jsonify(load_settings())
+
+
+# ── queue ───────────────────────────────────────────────────────────────
+
+def _upload_name(raw: str) -> str:
+    """A browser-supplied filename reduced to a safe name inside queue/."""
+    name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r'[\x00-\x1f<>:"|?*]', "_", name).strip().strip(".")
+    return name
 
 
 @app.route("/api/queue")
 def api_queue():
-    files = get_audio_files(QUEUE_DIR)
     out = []
-    for f in files:
+    for f in get_audio_files(QUEUE_DIR):
         done = (PROCESSED_DIR / f.stem / f"{f.stem}_transcript.txt").exists()
-        out.append({"name": f.name, "size": f.stat().st_size, "done": done})
+        out.append({"name": f.name, "size": f.stat().st_size,
+                    "duration_sec": core.probe_duration(f), "done": done})
     return jsonify(out)
 
 
-def _queue_target(filename: str) -> Path | None:
-    """Resolve a queue filename, confined to QUEUE_DIR. None if illegal."""
-    target = (QUEUE_DIR / filename).resolve()
-    if QUEUE_DIR.resolve() not in target.parents or not target.is_file():
-        return None
-    return target
+@app.route("/api/upload", methods=["POST"])
+def api_upload():
+    saved, rejected = [], []
+    for f in request.files.getlist("files"):
+        name = _upload_name(f.filename)
+        if not name:
+            continue
+        dest = safe_child(QUEUE_DIR, name)
+        if dest is None or dest.suffix.lower() not in AUDIO_VIDEO_EXTENSIONS:
+            rejected.append({"name": name, "reason": "not an audio or video file"})
+            continue
+        partial = dest.with_name(f".{dest.name}.part")
+        try:
+            f.save(str(partial))
+            os.replace(partial, dest)
+        except OSError as e:
+            partial.unlink(missing_ok=True)
+            rejected.append({"name": name, "reason": str(e)})
+            continue
+        saved.append(name)
+    return jsonify(saved=saved, rejected=rejected)
 
 
-@app.route("/api/queue/<path:filename>", methods=["DELETE"])
+@app.route("/api/queue/<filename>", methods=["DELETE"])
 def api_queue_delete(filename):
-    target = _queue_target(filename)
-    if target is None:
+    target = safe_child(QUEUE_DIR, filename)
+    if target is None or not target.is_file():
         return jsonify(error="not found"), 404
-    target.unlink()
+    if jobs.running:
+        return jsonify(error="A transcription is running. Stop it first."), 409
+    try:
+        target.unlink()
+    except OSError:
+        return jsonify(error=IN_USE.format(name=filename)), 409
     return jsonify(deleted=filename)
 
 
 @app.route("/api/queue/clear", methods=["POST"])
 def api_queue_clear():
+    if jobs.running:
+        return jsonify(error="A transcription is running. Stop it first."), 409
     removed = 0
     for f in get_audio_files(QUEUE_DIR):
         try:
@@ -109,321 +287,310 @@ def api_queue_clear():
     return jsonify(cleared=removed)
 
 
-def _probe_minutes(path: Path) -> float | None:
-    """Audio duration in minutes via ffprobe (instant, no decode)."""
-    if not shutil.which("ffprobe"):
-        return None
-    try:
-        r = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=15)
-        return float(r.stdout.strip()) / 60
-    except (ValueError, subprocess.SubprocessError, OSError):
-        return None
-
-
-OPENAI_USD_PER_MIN = 0.006
-
-
-@app.route("/api/estimate")
-def api_estimate():
-    """Cost/time clarity: queue durations + what each engine costs. Free unless OpenAI."""
-    files = []
-    total = 0.0
-    unknown = False
-    for f in get_audio_files(QUEUE_DIR):
-        mins = _probe_minutes(f)
-        if mins is None:
-            unknown = True
-        else:
-            total += mins
-        files.append({"name": f.name, "minutes": round(mins, 1) if mins else None})
-    return jsonify({
-        "files": files,
-        "total_min": round(total, 1),
-        "unknown": unknown,
-        "costs": {
-            "local": 0.0,
-            "fast": 0.0,
-            "groq": 0.0,
-            "openai": round(total * OPENAI_USD_PER_MIN, 2),
-        },
-    })
-
-
-@app.route("/api/processed")
-def api_processed():
-    folders = []
-    if PROCESSED_DIR.exists():
-        for d in sorted(PROCESSED_DIR.iterdir()):
-            if d.is_dir():
-                outputs = sorted(
-                    [t.name for t in d.iterdir()
-                     if t.is_file() and t.suffix in (".txt", ".srt", ".vtt", ".md")])
-                # transcript first, then the rest
-                outputs.sort(key=lambda n: (0 if n.endswith("_transcript.txt") else 1, n))
-                folders.append({"name": d.name, "transcripts": outputs})
-    return jsonify(folders)
-
-
-VIEWABLE = {".txt", ".srt", ".vtt", ".md"}
-
-
-@app.route("/api/transcript/<path:folder>/<path:filename>")
-def api_transcript(folder, filename):
-    f = PROCESSED_DIR / folder / filename
-    if f.exists() and f.suffix in VIEWABLE:
-        return Response(f.read_text(encoding="utf-8"), mimetype="text/plain")
-    return jsonify(error="not found"), 404
-
-
-@app.route("/api/upload", methods=["POST"])
-def api_upload():
-    uploaded = request.files.getlist("files")
-    saved = []
-    for f in uploaded:
-        if f.filename:
-            dest = QUEUE_DIR / f.filename
-            f.save(str(dest))
-            saved.append(f.filename)
-    return jsonify(saved=saved)
-
-
-def _parse_common(body: dict) -> dict:
-    """Shared transcribe options from request JSON."""
-    preset = body.get("preset", "balanced")
-    provider = body.get("provider", "local")
-    model = body.get("model") or PROVIDERS.get(provider, {}).get(
-        "default_model", PRESETS.get(preset, {}).get("model", "large-v3"))
-    lang_name = body.get("language", "Auto-detect")
-    return {
-        "model": model,
-        "language": LANGUAGES.get(lang_name),
-        "normalize": body.get("normalize", True),
-        "timestamps": body.get("timestamps", True),
-        "segments": body.get("segments", True),
-        "device": body.get("device", "auto"),
-        "provider": provider,
-        "api_key": body.get("api_key") or None,
-        "target_dbfs": body.get("target_dbfs"),
-        "highpass": body.get("highpass", True),
-        "channel": body.get("channel"),
-    }
-
-
-@app.route("/api/providers")
-def api_providers():
-    """List providers + whether a key is configured (never exposes the key)."""
-    out = {}
-    for pid, p in PROVIDERS.items():
-        out[pid] = {
-            "label": p["label"],
-            "needs_key": p["needs_key"],
-            "models": p["models"],
-            "default_model": p["default_model"],
-            "key_url": p.get("key_url"),
-            "key_configured": bool(resolve_api_key(pid)) if p["needs_key"] else True,
-        }
-    return jsonify(out)
-
-
-@app.route("/api/key", methods=["POST"])
-def api_key_save():
-    """Save an API key to .env (chmod 600). Body: {provider, key}."""
-    body = request.json or {}
-    provider = body.get("provider")
-    key = (body.get("key") or "").strip()
-    if provider not in PROVIDERS or not PROVIDERS[provider]["needs_key"]:
-        return jsonify(error="unknown provider"), 400
-    if not key:
-        return jsonify(error="empty key"), 400
-    env_var = PROVIDERS[provider]["env_var"]
-    env_path = BASE_DIR / ".env"
-    lines = []
-    if env_path.exists():
-        lines = [l for l in env_path.read_text().splitlines()
-                 if not l.startswith(env_var + "=")]
-    lines.append(f"{env_var}={key}")
-    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    try:
-        os.chmod(env_path, 0o600)
-    except OSError:
-        pass
-    os.environ[env_var] = key  # live for this process too
-    return jsonify(saved=True)
-
-
-@app.route("/api/key/test", methods=["POST"])
-def api_key_test():
-    """Cheap validation of a key. Body: {provider, key?} (falls back to env)."""
-    body = request.json or {}
-    provider = body.get("provider")
-    if provider not in PROVIDERS:
-        return jsonify(error="unknown provider"), 400
-    key = (body.get("key") or "").strip() or resolve_api_key(provider)
-    if not key:
-        return jsonify(ok=False, message="No key provided or configured.")
-    ok, message = test_api_key(provider, key)
-    return jsonify(ok=ok, message=message)
-
+# ── the job ─────────────────────────────────────────────────────────────
 
 @app.route("/api/transcribe", methods=["POST"])
 def api_transcribe():
-    body = request.json or {}
-    opts = _parse_common(body)
-    channel = opts.pop("channel")
+    """Start transcribing the queue. Body (all optional):
+    {settings: {...changes to save first...}, files: [names to limit to]}"""
+    body = request.get_json(silent=True) or {}
+    settings = save_settings(body["settings"]) if isinstance(body.get("settings"), dict) \
+        else load_settings()
 
-    def _progress(msg):
-        if channel:
-            _emit(channel, "progress", msg)
+    provider = settings["provider"]
+    if not core.engine_available(provider):
+        return jsonify(error=f"{PROVIDERS[provider]['label']} is not installed."), 400
+    if PROVIDERS[provider]["needs_key"] and not resolve_api_key(provider):
+        return jsonify(error=f"{PROVIDERS[provider]['label']} needs an API key. "
+                             "Add one in Settings.", need_key=provider), 400
 
-    def _run():
-        try:
-            if channel:
-                _emit(channel, "started", "Processing started")
-            result = transcribe_queue(
-                QUEUE_DIR, PROCESSED_DIR,
-                model_name=opts["model"], language=opts["language"],
-                normalize=opts["normalize"], include_timestamps=opts["timestamps"],
-                include_segments=opts["segments"], device=opts["device"],
-                provider=opts["provider"], api_key=opts["api_key"],
-                target_dbfs=opts["target_dbfs"], highpass=opts["highpass"],
-                archive_dir=ARCHIVE_DIR,
-                progress_cb=_progress,
-            )
-            result["ping"] = maybe_ping_ntfy(
-                "Transcription done",
-                f"{result['successful']}/{result['total']} files transcribed")
-            if channel:
-                _emit(channel, "done", json.dumps(result))
-        except Exception as e:
-            if channel:
-                _emit(channel, "error", str(e))
+    files = get_audio_files(QUEUE_DIR)
+    wanted = body.get("files")
+    if isinstance(wanted, list):
+        files = [f for f in files if f.name in set(wanted)]
+    if not files:
+        return jsonify(error="Add an audio or video file first."), 400
 
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
-    return jsonify(status="started")
-
-
-@app.route("/api/transcribe/file", methods=["POST"])
-def api_transcribe_file():
-    """Transcribe a single file from the queue by name."""
-    body = request.json or {}
-    filename = body.get("filename")
-    if not filename:
-        return jsonify(error="filename required"), 400
-
-    src = QUEUE_DIR / filename
-    if not src.exists():
-        return jsonify(error="file not found in queue"), 404
-
-    opts = _parse_common(body)
-    channel = opts.pop("channel")
-
-    def _progress(msg):
-        if channel:
-            _emit(channel, "progress", msg)
-
-    def _run():
-        try:
-            if channel:
-                _emit(channel, "started", f"Transcribing {filename}")
-            result = transcribe_file(
-                src, PROCESSED_DIR,
-                model_name=opts["model"], language=opts["language"],
-                normalize=opts["normalize"], include_timestamps=opts["timestamps"],
-                include_segments=opts["segments"], device=opts["device"],
-                provider=opts["provider"], api_key=opts["api_key"],
-                target_dbfs=opts["target_dbfs"], highpass=opts["highpass"],
-                progress_cb=_progress,
-            )
-            try:
-                dest = archive_original(src, ARCHIVE_DIR)
-                _progress(f"[OK] Original archived → archive/{dest.parent.name}/{dest.name}")
-            except Exception as e:
-                _progress(f"[WARN] Could not archive original: {e}")
-            ping = maybe_ping_ntfy("Transcription done", f"{filename} transcribed")
-            if channel:
-                _emit(channel, "done", json.dumps({
-                    "file": filename,
-                    "ok": True,
-                    "ping": ping,
-                    **result["stats"],
-                }))
-        except Exception as e:
-            if channel:
-                _emit(channel, "error", str(e))
-
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
-    return jsonify(status="started")
+    options = {
+        "model_name": core.resolve_model(provider, settings["model"], settings["quality"]),
+        "language": LANGUAGES.get(settings["language"]),
+        "normalize": settings["normalize"],
+        "include_timestamps": settings["timestamps"],
+        "include_segments": settings["segments"],
+        "provider": provider,
+        "target_dbfs": settings["target_dbfs"],
+        "highpass": settings["highpass"],
+    }
+    job_id = jobs.start(files, options, durations=[core.probe_duration(f) for f in files])
+    if job_id is None:
+        return jsonify(error="A transcription is already running."), 409
+    return jsonify(status="started", job=job_id, model=options["model_name"])
 
 
-@app.route("/api/prompts")
-def api_prompts():
-    """Copy-with-prompt choices: transcript-only + prompt templates."""
-    out = [{"id": "none", "title": "Transcript only"}]
-    for pid, fname in PROMPTS.items():
-        title = pid
-        try:
-            first = (BASE_DIR / fname).read_text(encoding="utf-8").splitlines()[0]
-            title = first.lstrip("# ").strip() or pid
-        except OSError:
-            pass
-        out.append({"id": pid, "title": title})
+@app.route("/api/cancel", methods=["POST"])
+def api_cancel():
+    return jsonify(cancelling=jobs.cancel())
+
+
+@app.route("/api/status")
+def api_status():
+    try:
+        since = max(0, int(request.args.get("since", 0)))
+    except ValueError:
+        since = 0
+    return jsonify(jobs.snapshot(since))
+
+
+# ── transcripts ─────────────────────────────────────────────────────────
+
+def _transcript_file(folder: Path):
+    main = folder / f"{folder.name}_transcript.txt"
+    if main.is_file():
+        return main
+    return next(iter(sorted(folder.glob("*_transcript.txt"))), None)
+
+
+def _transcript_files(folder: Path) -> list:
+    files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in VIEWABLE]
+    files.sort(key=lambda f: (0 if f.name.endswith("_transcript.txt") else 1, f.name.lower()))
+    return [{"name": f.name, "type": f.suffix.lower().lstrip("."), "size": f.stat().st_size}
+            for f in files]
+
+
+@app.route("/api/transcripts")
+def api_transcripts():
+    out = []
+    for folder in PROCESSED_DIR.iterdir():
+        if not folder.is_dir():
+            continue
+        txt = _transcript_file(folder)
+        if txt is None:
+            continue
+        meta = core.read_transcript_meta(txt)
+        out.append({
+            "name": folder.name,
+            "file": txt.name,
+            "modified": txt.stat().st_mtime,
+            "duration": meta.get("duration"),
+            "words": meta.get("words"),
+            "language": meta.get("language"),
+            "verify": meta.get("verify"),
+            "files": _transcript_files(folder),
+        })
+    out.sort(key=lambda t: t["modified"], reverse=True)
     return jsonify(out)
+
+
+@app.route("/api/transcripts/<name>", methods=["GET", "DELETE"])
+def api_transcript(name):
+    folder = safe_child(PROCESSED_DIR, name)
+    if folder is None or not folder.is_dir():
+        return jsonify(error="not found"), 404
+    if request.method == "DELETE":
+        if jobs.running:
+            return jsonify(error="A transcription is running. Stop it first."), 409
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            return jsonify(error=IN_USE.format(name=name)), 409
+        return jsonify(deleted=name)
+    txt = _transcript_file(folder)
+    if txt is None:
+        return jsonify(error="not found"), 404
+    text = txt.read_text(encoding="utf-8", errors="replace")
+    parsed = core.parse_transcript(text)
+    parsed.update(name=folder.name, file=txt.name, modified=txt.stat().st_mtime,
+                  files=_transcript_files(folder))
+    return jsonify(parsed)
+
+
+@app.route("/api/files/<name>/<filename>")
+def api_transcript_download(name, filename):
+    folder = safe_child(PROCESSED_DIR, name)
+    target = safe_child(folder, filename) if folder is not None else None
+    if target is None or not target.is_file() or target.suffix.lower() not in DOWNLOADABLE:
+        return jsonify(error="not found"), 404
+    return send_file(target, as_attachment=True, download_name=target.name)
 
 
 @app.route("/api/pack")
 def api_pack():
     """Combined copy pack: prompt template + transcript, ready to paste into AI."""
-    folder = request.args.get("folder", "")
-    file = request.args.get("file", "")
+    folder = safe_child(PROCESSED_DIR, request.args.get("folder", ""))
+    target = safe_child(folder, request.args.get("file", "")) if folder is not None else None
     prompt = request.args.get("prompt", "none")
-
-    target = (PROCESSED_DIR / folder / file).resolve()
-    if (PROCESSED_DIR.resolve() not in target.parents
-            or target.suffix != ".txt" or not target.is_file()):
+    if target is None or target.suffix != ".txt" or not target.is_file():
         return jsonify(error="not found"), 404
-    text = target.read_text(encoding="utf-8")
+    text = target.read_text(encoding="utf-8", errors="replace")
 
     if prompt != "none":
         fname = PROMPTS.get(prompt)
         if not fname:
             return jsonify(error="unknown prompt"), 400
-        pfile = (BASE_DIR / fname).resolve()
-        if BASE_DIR.resolve() not in pfile.parents or not pfile.is_file():
+        pfile = RESOURCE_DIR / fname
+        if not pfile.is_file():
             return jsonify(error="prompt missing"), 404
-        pack = (pfile.read_text(encoding="utf-8").rstrip()
-                + f"\n\n---\n\n# TRANSCRIPT: {file}\n\n" + text)
+        text = (pfile.read_text(encoding="utf-8").rstrip()
+                + f"\n\n---\n\n# TRANSCRIPT: {target.name}\n\n" + text)
+    return Response(text, mimetype="text/plain")
+
+
+# ── folders ─────────────────────────────────────────────────────────────
+
+def _is_local_request() -> bool:
+    return (request.remote_addr or "") in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def _reveal(folder: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(folder))  # noqa: S606 — a folder we own
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(folder)])
     else:
-        pack = text
-    return Response(pack, mimetype="text/plain")
+        subprocess.Popen(["xdg-open", str(folder)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-@app.route("/api/sse/<channel>")
-def api_sse(channel):
-    def generate():
-        q = _progress_channels.get(channel)
-        if not q:
-            return
+@app.route("/api/open", methods=["POST"])
+def api_open():
+    """Show one of the app's own folders in the file manager."""
+    if not _is_local_request():
+        return jsonify(error="Folders can only be opened on the computer running Mojidori."), 403
+    body = request.get_json(silent=True) or {}
+    what = body.get("what")
+    if what == "transcript":
+        folder = safe_child(PROCESSED_DIR, body.get("name", ""))
+    else:
+        folder = {"transcripts": PROCESSED_DIR, "queue": QUEUE_DIR,
+                  "archive": ARCHIVE_DIR}.get(what)
+    if folder is None or not folder.is_dir():
+        return jsonify(error="not found"), 404
+    try:
+        _reveal(folder)
+    except OSError as e:
+        return jsonify(error=f"Could not open the folder: {e}", path=str(folder)), 500
+    return jsonify(opened=str(folder))
+
+
+# ── API keys ────────────────────────────────────────────────────────────
+
+@app.route("/api/key", methods=["POST"])
+def api_key_save():
+    """Check a cloud API key and, if it works, save it to .env (chmod 600).
+    Body: {provider, key}."""
+    body = request.get_json(silent=True) or {}
+    provider = body.get("provider")
+    key = (body.get("key") or "").strip()
+    if provider not in PROVIDERS or not PROVIDERS[provider]["needs_key"]:
+        return jsonify(ok=False, message="Unknown provider."), 400
+    if not key or re.search(r"\s", key):
+        return jsonify(ok=False, message="Paste the key first (no spaces or line breaks)."), 400
+    ok, message = test_api_key(provider, key)
+    if not ok:
+        return jsonify(ok=False, message=message)
+
+    env_var = PROVIDERS[provider]["env_var"]
+    lines = []
+    if ENV_FILE.exists():
+        lines = [l for l in ENV_FILE.read_text(encoding="utf-8").splitlines()
+                 if not l.startswith(env_var + "=")]
+    lines.append(f"{env_var}={key}")
+    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass
+    os.environ[env_var] = key  # live for this process too
+    return jsonify(ok=True, message=message)
+
+
+@app.route("/api/key/test", methods=["POST"])
+def api_key_test():
+    """Check the saved key (or one passed in). Body: {provider, key?}."""
+    body = request.get_json(silent=True) or {}
+    provider = body.get("provider")
+    if provider not in PROVIDERS:
+        return jsonify(ok=False, message="Unknown provider."), 400
+    key = (body.get("key") or "").strip() or resolve_api_key(provider)
+    if not key:
+        return jsonify(ok=False, message="No key saved yet.")
+    ok, message = test_api_key(provider, key)
+    return jsonify(ok=ok, message=message)
+
+
+# ── server ──────────────────────────────────────────────────────────────
+
+def _is_mojidori(host: str, port: int) -> bool:
+    """Is a copy of this app already answering on host:port?"""
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=1.5) as r:
+            return json.loads(r.read().decode("utf-8")).get("app") == "mojidori"
+    except Exception:
+        return False
+
+
+def _port_free(host: str, port: int) -> bool:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":
+            # Match the server: a port we just stopped using is free again.
+            # (On Windows this option would let us bind a port that is in use.)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            while True:
-                item = q.get(timeout=300)
-                if item is None:
-                    break
-                yield item
-        except queue.Empty:
-            pass
-        finally:
-            _progress_channels.pop(channel, None)
-
-    return Response(generate(), mimetype="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
 
 
-# ── Main ────────────────────────────────────────────────────────────────
+def pick_port(host: str, wanted: int) -> int:
+    """`wanted` if it is free, else the next free port after it."""
+    for port in range(wanted, wanted + 50):
+        if _port_free(host, port):
+            return port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
+
+
+def serve(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) -> None:
+    """Run the web UI until interrupted. If Mojidori is already running on
+    this port, just bring it up in the browser instead of starting twice."""
+    from werkzeug.serving import make_server
+
+    browser_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    if _is_mojidori(browser_host, port):
+        url = f"http://{browser_host}:{port}"
+        print(f"  Mojidori is already running at {url}")
+        if open_browser:
+            webbrowser.open(url)
+        return
+
+    chosen = pick_port(host, port)
+    if chosen != port:
+        print(f"  Port {port} is in use by another program — using {chosen} instead.")
+    app.config["LOCAL_ONLY"] = host in LOOPBACK_HOSTS
+    # Looking for a GPU can take seconds (it may import PyTorch); do it now
+    # rather than on the first page load.
+    threading.Thread(target=_providers_info, daemon=True).start()
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    server = make_server(host, chosen, app, threaded=True)
+
+    url = f"http://{browser_host}:{chosen}"
+    print(f"  Mojidori is running at {url}")
+    print(f"  Transcripts are saved in {PROCESSED_DIR}")
+    print()
+    print("  Keep this window open while you use the app. Close it to quit.")
+    print()
+    if open_browser:
+        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n  Bye.")
+    finally:
+        server.server_close()
+
 
 def main():
     import argparse
@@ -432,19 +599,8 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
-
-    url = f"http://{args.host}:{args.port}"
-    print(f"\n  Mojidori")
-    print(f"  ────────────────────────────────")
-    print(f"  Open: {url}")
-    print(f"  Queue: {QUEUE_DIR}")
-    print(f"  Output: {PROCESSED_DIR}")
-    print()
-
-    if not args.no_browser:
-        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-
-    app.run(host=args.host, port=args.port, debug=False, threaded=True)
+    print("\n  Mojidori\n  ────────────────────────────────")
+    serve(args.host, args.port, open_browser=not args.no_browser)
 
 
 if __name__ == "__main__":
