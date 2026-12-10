@@ -1043,6 +1043,13 @@ FAST_MODEL_FILES = ["config.json", "preprocessor_config.json", "model.bin",
                     "tokenizer.json", "vocabulary.*"]
 
 
+# How faster-whisper computes on a CPU. "int8" is about 1.5x faster and uses
+# half the memory, but with CTranslate2 4.9 on a 4-core x86 machine its
+# multi-threaded encoder gave different output from run to run for the same
+# audio (and once a transcript in the wrong language); float32 is repeatable.
+CPU_COMPUTE_TYPE = os.environ.get("MOJIDORI_CPU_COMPUTE", "").strip() or "float32"
+
+
 def initial_prompt_for(language: Optional[str]) -> Optional[str]:
     """The English steering prompt only helps English audio; on anything else
     it pulls the model toward English, so leave it out."""
@@ -1205,7 +1212,7 @@ def transcribe_via_faster_whisper(
 
     if device == "auto":
         device = "cuda" if gpu_usable("fast") else "cpu"
-    compute = "float16" if device == "cuda" else "int8"
+    compute = "float16" if device == "cuda" else CPU_COMPUTE_TYPE
     _status("loading")
     _log(f"[STEP 3/4] Loading faster-whisper ({model_name}) on {device}/{compute}…")
     try:
@@ -1214,7 +1221,7 @@ def transcribe_via_faster_whisper(
         if device != "cuda":
             raise
         _log(f"[WARN] GPU could not be used ({e}) — continuing on the CPU")
-        device, compute = "cpu", "int8"
+        device, compute = "cpu", CPU_COMPUTE_TYPE
         fw = WhisperModel(model_dir, device=device, compute_type=compute)
     _check_cancel(cancel)
 

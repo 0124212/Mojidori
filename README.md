@@ -62,6 +62,8 @@ Mojidori picks the model to match your computer, so every level finishes in reas
 
 You can pin any model in Settings. An NVIDIA card is used only when the CUDA 12 and cuDNN 9 libraries are installed; otherwise Mojidori runs on the processor.
 
+On the processor, Mojidori computes in 32-bit floats because that gave the same result on every run in testing. 8-bit mode is about 1.5× faster and uses half the memory, but was not repeatable on the test machine; to try it, start Mojidori with the environment variable `MOJIDORI_CPU_COMPUTE=int8`.
+
 ### Engines
 
 | Engine | Cost | Where the audio goes |
