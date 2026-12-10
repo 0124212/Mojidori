@@ -3,688 +3,241 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
   <title>Mojidori</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-    * { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    body { background: #f8fafc; }
-    .drop-zone.drag-over { border-color: #3b82f6; background: #eff6ff; }
-    .progress-bar { transition: width 0.3s ease; }
-    .fade-in { animation: fadeIn 0.3s ease-in; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-
-    /* ── terminal console ── */
-    #console {
-      font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', Consolas, monospace;
-      font-size: 0.78rem; line-height: 1.55;
-      background: #0d1117; color: #c9d1d9;
-      border-radius: 0.75rem; padding: 1rem 1.1rem;
-      max-height: 22rem; overflow-y: auto; white-space: pre-wrap;
-      word-break: break-word;
-    }
-    #console .t-step  { color: #58a6ff; font-weight: 600; }
-    #console .t-ok    { color: #3fb950; font-weight: 600; }
-    #console .t-warn  { color: #d29922; }
-    #console .t-err   { color: #f85149; font-weight: 600; }
-    #console .t-audio { color: #79c0ff; }
-    #console .t-api   { color: #d2a8ff; }
-    #console .t-dim   { color: #8b949e; }
-    .cursor-blink::after {
-      content: '▊'; color: #3fb950; animation: blink 1s steps(1) infinite;
-    }
-    @keyframes blink { 50% { opacity: 0; } }
-    #console::-webkit-scrollbar { width: 8px; }
-    #console::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
-
-    input[type="range"] { accent-color: #2563eb; }
-  </style>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body class="min-h-screen">
+<body>
 
-  <!-- Header -->
-  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
-    <div class="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-      <div>
-        <h1 class="text-xl font-bold text-slate-800">🎙️ Mojidori</h1>
-        <p class="text-sm text-slate-500">Whisper-powered lecture transcription</p>
-      </div>
-      <div class="flex items-center gap-3">
-        <span id="deviceBadge" class="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">…</span>
+<svg xmlns="http://www.w3.org/2000/svg" hidden>
+  <symbol id="i-logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="currentColor"/><g stroke="var(--logo-ink)" stroke-width="2.6" stroke-linecap="round"><path d="M8 13v6"/><path d="M12.5 9.5v13"/><path d="M17 12v8"/><path d="M21.5 7.5v17"/><path d="M26 13.5v5" transform="translate(-1.5 0)"/></g></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/><path d="M4 18h10"/><path d="M18 18h2"/><circle cx="16" cy="18" r="2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12"/><path d="M18 6 6 18"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="m6 7 1 13h10l1-13"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.2v.3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V8l8-2v9"/><circle cx="7" cy="17" r="2"/><circle cx="15" cy="15" r="2"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6"/><path d="M9 16h6"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+      <span class="brand-name">Mojidori</span>
+      <span class="brand-jp" lang="ja">文字取り</span>
+    </div>
+    <button id="settingsBtn" class="btn" type="button">
+      <svg aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span>
+    </button>
+  </div>
+</header>
+
+<main>
+  <div id="notice" class="notice" role="alert" hidden></div>
+
+  <!-- 1. Add files -->
+  <section id="dropCard" class="drop">
+    <button id="dropZone" class="dropzone" type="button">
+      <svg class="drop-icon" aria-hidden="true"><use href="#i-upload"/></svg>
+      <span class="drop-title">Drop audio or video here</span>
+      <span class="drop-sub">or click to choose files</span>
+    </button>
+    <input type="file" id="fileInput" multiple accept="audio/*,video/*,.mkv,.flac,.m4a,.opus,.wma,.amr" hidden>
+    <p id="dropHint" class="hint center">
+      Lectures, meetings, interviews, voice memos. MP3, MP4, WAV, M4A, MOV and more.
+    </p>
+    <div id="uploadStatus" class="upload" hidden>
+      <span id="uploadText">Adding files…</span>
+      <div class="bar"><div id="uploadBar" class="bar-fill"></div></div>
+    </div>
+  </section>
+
+  <!-- 2. Ready to transcribe -->
+  <section id="queueCard" class="card" hidden>
+    <div class="card-head">
+      <h2 id="queueTitle">Ready to transcribe</h2>
+      <button id="clearQueue" class="link" type="button">Remove all</button>
+    </div>
+    <ul id="queueList" class="rows"></ul>
+
+    <div class="options">
+      <label class="field">
+        <span class="field-label">Language</span>
+        <select id="language"></select>
+      </label>
+      <div class="field">
+        <span class="field-label" id="qualityLabel">Quality</span>
+        <div id="quality" class="seg" role="radiogroup" aria-labelledby="qualityLabel">
+          <button type="button" role="radio" data-quality="fast">Fast</button>
+          <button type="button" role="radio" data-quality="balanced">Balanced</button>
+          <button type="button" role="radio" data-quality="best">Best</button>
+        </div>
       </div>
     </div>
-  </header>
+    <p id="runNote" class="hint"></p>
 
-  <main class="max-w-6xl mx-auto px-6 py-8">
-    <div class="grid grid-cols-1 lg:grid-cols-5 gap-8">
+    <button id="goBtn" class="btn primary big" type="button">Transcribe</button>
+  </section>
 
-      <!-- ══════════ LEFT: settings ══════════ -->
-      <div class="lg:col-span-2 space-y-6">
-
-        <!-- Engine -->
-        <section class="bg-white rounded-xl border border-slate-200 p-5">
-          <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider mb-3">Engine</h2>
-          <select id="provider" onchange="onProviderChange()"
-                  class="w-full rounded-lg border text-sm p-2.5 border-slate-300 mb-3">
-            {% for pid, p in providers.items() %}
-            <option value="{{ pid }}">{{ p.label }}</option>
-            {% endfor %}
-          </select>
-          <div>
-            <label class="block text-sm font-medium text-slate-600 mb-1">Model</label>
-            <select id="model" class="w-full rounded-lg border text-sm p-2.5 border-slate-300"></select>
-          </div>
-          <p id="providerHint" class="text-xs text-slate-400 mt-2"></p>
-
-          <!-- API key box (hidden for local) -->
-          <div id="keyBox" class="hidden mt-3 pt-3 border-t border-slate-100">
-            <label class="block text-sm font-medium text-slate-600 mb-1">API key</label>
-            <div class="flex gap-2">
-              <input type="password" id="apiKey" placeholder="paste key…"
-                     class="flex-1 rounded-lg border border-slate-300 text-sm p-2.5 font-mono">
-              <button onclick="toggleKeyVis()" title="show/hide"
-                      class="px-3 rounded-lg border border-slate-300 text-slate-500 hover:bg-slate-50">👁</button>
-            </div>
-            <div class="flex gap-2 mt-2">
-              <button onclick="saveKey()" class="flex-1 text-sm bg-slate-800 hover:bg-slate-900 text-white font-medium py-2 rounded-lg transition">💾 Save key</button>
-              <button onclick="testKey()" class="flex-1 text-sm bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium py-2 rounded-lg transition">🔌 Test</button>
-            </div>
-            <p id="keyStatus" class="text-xs mt-2"></p>
-            <p class="text-xs text-slate-400 mt-1">Key stays on this machine in <code class="bg-slate-100 px-1 rounded">.env</code> (chmod 600, git-ignored).</p>
-          </div>
-        </section>
-
-        <!-- Presets -->
-        <section class="bg-white rounded-xl border border-slate-200 p-5">
-          <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider mb-3">Preset</h2>
-          <div class="space-y-2">
-            <button onclick="applyPreset('fast')" data-preset="fast"
-              class="preset-btn w-full text-left px-4 py-3 rounded-lg border-2 border-slate-200 hover:border-blue-400 transition">
-              <span class="font-semibold text-slate-800">⚡ Fast</span>
-              <span class="block text-xs text-slate-500">Small model · no timestamps</span>
-            </button>
-            <button onclick="applyPreset('balanced')" data-preset="balanced"
-              class="preset-btn w-full text-left px-4 py-3 rounded-lg border-2 border-blue-500 bg-blue-50 transition">
-              <span class="font-semibold text-slate-800">⚖️ Balanced <span class="text-[10px] font-bold text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded">RECOMMENDED</span></span>
-              <span class="block text-xs text-slate-500">Best quality/speed balance</span>
-            </button>
-            <button onclick="applyPreset('best')" data-preset="best"
-              class="preset-btn w-full text-left px-4 py-3 rounded-lg border-2 border-slate-200 hover:border-blue-400 transition">
-              <span class="font-semibold text-slate-800">💎 Best Quality</span>
-              <span class="block text-xs text-slate-500">Largest model · full options · slow</span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Transcription settings -->
-        <section class="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider">Settings</h2>
-          <div>
-            <label class="block text-sm font-medium text-slate-600 mb-1">Language</label>
-            <select id="language" class="w-full rounded-lg border text-sm p-2.5 border-slate-300">
-              <option value="Auto-detect">Auto-detect</option>
-              {% for l in languages %}{% if l != 'Auto-detect' %}
-              <option value="{{ l }}" {% if l == 'English' %}selected{% endif %}>{{ l }}</option>
-              {% endif %}{% endfor %}
-            </select>
-          </div>
-          <div class="flex flex-col gap-2">
-            <label class="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" id="timestamps" checked class="rounded border-slate-300"> Include timestamps
-            </label>
-            <label class="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" id="segments" checked class="rounded border-slate-300"> Smart paragraph breaks
-            </label>
-          </div>
-        </section>
-
-        <!-- Audio pipeline -->
-        <section class="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider">🔊 Audio pipeline</h2>
-          <label class="flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" id="normalize" checked class="rounded border-slate-300"> Normalize volume
-          </label>
-          <div id="audioOpts">
-            <label class="block text-sm font-medium text-slate-600 mb-1">
-              Target loudness: <span id="targetVal" class="font-mono text-blue-600">auto</span>
-            </label>
-            <div class="flex items-center gap-3">
-              <input type="range" id="targetDb" min="-30" max="-10" step="1" value="-20" class="flex-1"
-                     oninput="onTargetInput()">
-              <button onclick="resetTarget()" title="back to auto"
-                      class="text-xs px-2 py-1 rounded border border-slate-300 text-slate-500 hover:bg-slate-50">auto</button>
-            </div>
-            <label class="flex items-center gap-2 text-sm text-slate-700 mt-3">
-              <input type="checkbox" id="highpass" checked class="rounded border-slate-300">
-              High-pass filter <span class="text-xs text-slate-400">(cuts rumble / hum / mic thumps @ 80 Hz)</span>
-            </label>
-            <p class="text-xs text-slate-400 mt-2">Pipeline: analyse → high-pass → mono → 16 kHz → 2-pass gain → soft-limit → <em>verify by re-measuring</em>. Before/after stats print in the console.</p>
-          </div>
-        </section>
-
-        <!-- Queue -->
-        <section class="bg-white rounded-xl border border-slate-200 p-5">
-          <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider">Queue</h2>
-            <button onclick="clearQueue()" title="Remove all queued files"
-                    class="text-xs px-2 py-1 rounded border border-slate-300 text-slate-500 hover:bg-slate-50">clear</button>
-          </div>
-          <div id="queueList" class="text-sm text-slate-500"></div>
-          <label class="flex items-center gap-2 text-sm text-slate-700 mt-3 pt-3 border-t border-slate-100">
-            <input type="checkbox" id="watch" class="rounded border-slate-300">
-            👀 Watch folder <span class="text-xs text-slate-400">— auto-start when new files land</span>
-          </label>
-        </section>
+  <!-- 3. Progress and result -->
+  <section id="jobCard" class="card" hidden>
+    <div id="jobRunning" hidden>
+      <div class="card-head">
+        <h2 id="jobTitle">Transcribing</h2>
+        <button id="stopBtn" class="btn small" type="button">Stop</button>
       </div>
+      <p id="jobFile" class="job-file"></p>
+      <div class="bar tall" id="jobBarWrap" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+        <div id="jobBar" class="bar-fill"></div>
+      </div>
+      <p class="job-status"><span id="jobStage" aria-live="polite"></span><span id="jobEta"></span></p>
+    </div>
 
-      <!-- ══════════ RIGHT: work area ══════════ -->
-      <div class="lg:col-span-3 space-y-6">
+    <div id="jobDone" hidden>
+      <div class="card-head">
+        <h2 id="doneTitle"></h2>
+        <button id="dismissJob" class="link" type="button">Dismiss</button>
+      </div>
+      <ul id="doneList" class="rows"></ul>
+    </div>
 
-        <!-- Drop zone -->
-        <div id="dropZone"
-          class="drop-zone bg-white rounded-xl border-2 border-dashed border-slate-300 p-10 text-center cursor-pointer hover:border-blue-400 transition">
-          <div class="text-4xl mb-3">🎙️</div>
-          <p class="text-lg font-medium text-slate-700">Drop audio or video files here</p>
-          <p class="text-sm text-slate-500 mt-1">or click to browse · MP3 MP4 WAV M4A FLAC + more</p>
-          <input type="file" id="fileInput" multiple accept="audio/*,video/*" class="hidden">
-        </div>
+    <details id="logBox" class="log">
+      <summary>Details</summary>
+      <pre id="console" tabindex="0"></pre>
+      <button id="copyLog" class="link" type="button">Copy details</button>
+    </details>
+  </section>
 
-        <button id="goBtn" onclick="startTranscription()"
-          class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3.5 px-6 rounded-xl transition text-lg disabled:opacity-50 disabled:cursor-not-allowed">
-          ▶ Start Transcription
+  <!-- 4. Transcripts -->
+  <section id="libraryCard" class="card">
+    <div class="card-head">
+      <h2>Transcripts</h2>
+      <div class="head-actions">
+        <input id="search" type="search" placeholder="Search" aria-label="Search transcripts" hidden>
+        <button id="openTranscripts" class="link" type="button" hidden>
+          <svg aria-hidden="true"><use href="#i-folder"/></svg>Open folder
         </button>
-        <p id="estimateLine" class="text-xs text-slate-400 text-center -mt-3"></p>
-
-        <!-- Terminal console — a window into the command line -->
-        <div class="bg-white rounded-xl border border-slate-200 p-5 fade-in">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="text-sm font-semibold text-slate-700">⌨️ Live console</h3>
-            <div class="flex gap-2">
-              <button onclick="copyLog()" class="text-xs px-2.5 py-1 rounded border border-slate-300 text-slate-500 hover:bg-slate-50">copy</button>
-              <button onclick="clearLog()" class="text-xs px-2.5 py-1 rounded border border-slate-300 text-slate-500 hover:bg-slate-50">clear</button>
-            </div>
-          </div>
-          <div class="w-full bg-slate-100 rounded-full h-2 mb-3">
-            <div id="progressBar" class="bg-blue-600 h-2 rounded-full progress-bar" style="width: 0%"></div>
-          </div>
-          <div id="console"><span class="t-dim">mojidori ready — drop files, pick settings, hit start.
-everything the engine does will stream here, line by line.</span>
-</div>
-        </div>
-
-        <!-- Results -->
-        <div id="resultsSection" class="hidden bg-white rounded-xl border border-slate-200 p-5 fade-in">
-          <h3 class="text-sm font-semibold text-slate-700 mb-3">Results</h3>
-          <div id="resultsList" class="space-y-2"></div>
-        </div>
-
-        <!-- Past transcripts -->
-        <div class="bg-white rounded-xl border border-slate-200 p-5">
-          <div class="flex items-center justify-between mb-3 gap-3">
-            <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider">Processed Transcripts</h2>
-            <select id="promptPick" title="Attach a prompt when copying"
-                    class="text-xs rounded-lg border border-slate-300 p-1.5 text-slate-600 max-w-[12rem]">
-              <option value="none">Copy: transcript only</option>
-            </select>
-          </div>
-          <div id="processedList" class="space-y-2 text-sm"></div>
-        </div>
-
       </div>
     </div>
-  </main>
+    <ul id="library" class="rows"></ul>
+    <p id="libraryEmpty" class="empty">Finished transcripts show up here.</p>
+  </section>
+</main>
 
-<script>
-const $ = s => document.querySelector(s);
-const $$ = s => document.querySelectorAll(s);
+<footer class="foot">
+  <span id="footEngine"></span>
+  <a href="https://github.com/0124212/Mojidori" target="_blank" rel="noopener">Free and open source</a>
+</footer>
 
-let PROVIDERS = {};
-let eventSource = null;
-let targetAuto = true;
+<!-- Transcript reader -->
+<dialog id="reader" class="sheet reader" aria-labelledby="readerTitle">
+  <div class="sheet-head">
+    <div class="sheet-title">
+      <h2 id="readerTitle"></h2>
+      <p id="readerMeta" class="hint"></p>
+    </div>
+    <button class="btn icon" type="button" data-close aria-label="Close">
+      <svg aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <div class="toolbar">
+    <div class="split">
+      <button id="copyBtn" class="btn primary" type="button">
+        <svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span>
+      </button>
+      <select id="promptPick" aria-label="What to copy"></select>
+    </div>
+    <div id="downloads" class="downloads"></div>
+    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" id="showStamps" checked> Timestamps</label>
+    <button id="readerFolder" class="btn icon" type="button" title="Open folder" aria-label="Open folder" hidden>
+      <svg aria-hidden="true"><use href="#i-folder"/></svg>
+    </button>
+    <button id="readerDelete" class="btn icon danger" type="button" title="Delete transcript" aria-label="Delete transcript">
+      <svg aria-hidden="true"><use href="#i-trash"/></svg>
+    </button>
+  </div>
+  <div id="readerBody" class="reader-body" tabindex="0"></div>
+</dialog>
 
-// ── init ──
-document.addEventListener('DOMContentLoaded', async () => {
-  detectDevice();
-  setupDropZone();
-  await loadProviders();
-  await loadPrompts();
-  if (!loadSettings()) applyPreset('balanced');
-  onTargetInput();
-  refreshQueue();
-  refreshProcessed();
-  setInterval(refreshQueue, 10000);   // watch-mode poll
-  document.addEventListener('change', saveSettings);
-  document.addEventListener('input', saveSettings);
-  $('#processedList').addEventListener('click', e => {
-    const btn = e.target.closest('[data-copy-folder]');
-    if (btn) copyPack(btn.dataset.copyFolder, btn.dataset.copyFile);
-  });
-  $('#queueList').addEventListener('click', e => {
-    const btn = e.target.closest('[data-del]');
-    if (btn) deleteQueued(parseInt(btn.dataset.del, 10));
-  });
-});
+<!-- Settings -->
+<dialog id="settings" class="sheet side" aria-labelledby="settingsTitle">
+  <div class="sheet-head">
+    <h2 id="settingsTitle">Settings</h2>
+    <button class="btn icon" type="button" data-close aria-label="Close">
+      <svg aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
 
-// ── remember settings (localStorage, this browser only) ──
-const SETTING_IDS = ['provider', 'model', 'language', 'normalize', 'timestamps',
-  'segments', 'highpass', 'targetDb', 'watch', 'promptPick'];
-function saveSettings() {
-  try {
-    const s = { targetAuto };
-    for (const id of SETTING_IDS) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      s[id] = el.type === 'checkbox' ? el.checked : el.value;
-    }
-    localStorage.setItem('mojidori', JSON.stringify(s));
-  } catch (e) {}
-}
-function loadSettings() {
-  let s = null;
-  try { s = JSON.parse(localStorage.getItem('mojidori')); } catch (e) {}
-  if (!s) return false;
-  if (typeof s.targetAuto === 'boolean') targetAuto = s.targetAuto;
-  if (s.provider) $('#provider').value = s.provider;
-  onProviderChange();
-  for (const id of SETTING_IDS) {
-    if (id === 'provider' || !(id in s)) continue;
-    const el = document.getElementById(id);
-    if (!el) continue;
-    if (id === 'model' && s.provider !== $('#provider').value) continue;
-    if (el.type === 'checkbox') el.checked = !!s[id];
-    else el.value = s[id];
-  }
-  onTargetInput();
-  return true;
-}
-
-function detectDevice() {
-  fetch('/api/queue').then(() => {
-    $('#deviceBadge').textContent = '● Connected';
-    $('#deviceBadge').className = 'text-xs font-medium px-2.5 py-1 rounded-full bg-green-100 text-green-700';
-  }).catch(() => {
-    $('#deviceBadge').textContent = '● Offline';
-    $('#deviceBadge').className = 'text-xs font-medium px-2.5 py-1 rounded-full bg-red-100 text-red-700';
-  });
-}
-
-// ── providers / models ──
-async function loadProviders() {
-  try {
-    const r = await fetch('/api/providers');
-    PROVIDERS = await r.json();
-  } catch (e) { PROVIDERS = { local: { models: [], default_model: '', needs_key: false } }; }
-  onProviderChange();
-}
-
-function onProviderChange() {
-  const pid = $('#provider').value;
-  const p = PROVIDERS[pid] || { models: [], default_model: '' };
-  $('#model').innerHTML = (p.models || []).map(m =>
-    `<option value="${m}" ${m === p.default_model ? 'selected' : ''}>${m}</option>`).join('');
-  $('#keyBox').classList.toggle('hidden', !p.needs_key);
-  const hints = {
-    local: 'Runs on this machine. Private, free, slower. Uses GPU if available.',
-    groq: 'Cloud GPUs — free tier, ~10× faster than local. Get a free key below.',
-    openai: 'Official Whisper API. Pay-per-minute.',
-  };
-  let hint = hints[pid] || '';
-  if (p.needs_key) {
-    hint += p.key_configured
-      ? ' ✓ Key saved on this machine.'
-      : ` <a href="${p.key_url}" target="_blank" class="text-blue-600 underline">Get a free key →</a>`;
-  }
-  $('#providerHint').innerHTML = hint;
-  updateEstimate(lastFiles.length > 0);
-}
-
-function toggleKeyVis() {
-  const el = $('#apiKey');
-  el.type = el.type === 'password' ? 'text' : 'password';
-}
-
-async function saveKey() {
-  const provider = $('#provider').value;
-  const key = $('#apiKey').value.trim();
-  if (!key) return setKeyStatus('Paste a key first.', 'text-red-500');
-  try {
-    const r = await fetch('/api/key', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, key }) });
-    const d = await r.json();
-    if (d.saved) {
-      setKeyStatus('✓ Key saved to .env', 'text-green-600');
-      $('#apiKey').value = '';
-      loadProviders();
-    } else setKeyStatus('✗ ' + (d.error || 'save failed'), 'text-red-500');
-  } catch (e) { setKeyStatus('✗ ' + e.message, 'text-red-500'); }
-}
-
-async function testKey() {
-  const provider = $('#provider').value;
-  const key = $('#apiKey').value.trim();
-  setKeyStatus('Testing…', 'text-slate-500');
-  try {
-    const r = await fetch('/api/key/test', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, key }) });
-    const d = await r.json();
-    setKeyStatus((d.ok ? '✓ ' : '✗ ') + d.message, d.ok ? 'text-green-600' : 'text-red-500');
-  } catch (e) { setKeyStatus('✗ ' + e.message, 'text-red-500'); }
-}
-
-function setKeyStatus(msg, cls) {
-  const el = $('#keyStatus');
-  el.textContent = msg;
-  el.className = 'text-xs mt-2 ' + cls;
-}
-
-// ── presets ──
-function applyPreset(key) {
-  $$('.preset-btn').forEach(b => {
-    b.className = 'preset-btn w-full text-left px-4 py-3 rounded-lg border-2 border-slate-200 hover:border-blue-400 transition';
-  });
-  const active = $(`[data-preset="${key}"]`);
-  if (active) active.className = 'preset-btn w-full text-left px-4 py-3 rounded-lg border-2 border-blue-500 bg-blue-50 transition';
-
-  const pid = $('#provider').value;
-  const models = ($('#model').options.length && [...$('#model').options].map(o => o.value)) || [];
-  const pick = (want, fallback) => models.includes(want) ? want : (models.includes(fallback) ? fallback : models[0]);
-  const presets = {
-    fast:     { local: 'small',    fast: 'tiny',     groq: 'whisper-large-v3-turbo', openai: 'whisper-1', normalize: true,  timestamps: false, segments: true },
-    balanced: { local: 'large-v3', fast: 'large-v3', groq: 'whisper-large-v3-turbo', openai: 'whisper-1', normalize: true,  timestamps: true,  segments: true },
-    best:     { local: 'large-v3', fast: 'large-v3', groq: 'whisper-large-v3',       openai: 'whisper-1', normalize: true,  timestamps: true,  segments: true },
-  };
-  const p = presets[key] || presets.balanced;
-  $('#model').value = p[pid] || models[0];
-  $('#normalize').checked = p.normalize;
-  $('#timestamps').checked = p.timestamps;
-  $('#segments').checked = p.segments;
-}
-
-// ── gain target ──
-function onTargetInput() {
-  $('#targetVal').textContent = targetAuto ? 'auto' : ($('#targetDb').value + ' dBFS');
-}
-function resetTarget() { targetAuto = true; onTargetInput(); }
-$('#targetDb')?.addEventListener('input', () => { targetAuto = false; onTargetInput(); });
-
-// ── drop zone / upload ──
-function setupDropZone() {
-  const zone = $('#dropZone'), input = $('#fileInput');
-  zone.addEventListener('click', () => input.click());
-  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
-  zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
-  zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('drag-over'); uploadFiles(e.dataTransfer.files); });
-  input.addEventListener('change', () => uploadFiles(input.files));
-}
-
-async function uploadFiles(fileList) {
-  const fd = new FormData();
-  for (const f of fileList) fd.append('files', f);
-  conPrint('t-dim', `⇪ uploading ${fileList.length} file(s)…`);
-  try {
-    const r = await fetch('/api/upload', { method: 'POST', body: fd });
-    const data = await r.json();
-    conPrint('t-ok', `[OK] queued: ${data.saved.join(', ')}`);
-  } catch (e) { conPrint('t-err', '[ERR] upload failed: ' + e.message); }
-  refreshQueue();
-}
-
-// ── queue / processed + watch mode ──
-let running = false;
-let firstPoll = true;
-let lastSeen = new Set();
-let lastFiles = [];
-
-// ── queue management + cost clarity ──
-async function deleteQueued(i) {
-  const f = lastFiles[i];
-  if (!f) return;
-  try {
-    await fetch(`/api/queue/${encodeURIComponent(f.name)}`, { method: 'DELETE' });
-    conPrint('t-dim', `🗑 removed ${f.name} from queue`);
-  } catch (e) {}
-  refreshQueue();
-}
-
-async function clearQueue() {
-  try {
-    const r = await fetch('/api/queue/clear', { method: 'POST' });
-    const d = await r.json();
-    conPrint('t-dim', `🗑 queue cleared (${d.cleared} file(s))`);
-  } catch (e) {}
-  refreshQueue();
-}
-
-async function updateEstimate(hasFiles) {
-  const el = $('#estimateLine');
-  if (!hasFiles) { el.textContent = ''; return; }
-  try {
-    const r = await fetch('/api/estimate');
-    const d = await r.json();
-    if (d.unknown || !d.total_min) {
-      el.textContent = 'Free on Local, Local Fast & Groq · OpenAI is pay-per-minute';
-      return;
-    }
-    const pid = $('#provider').value;
-    const cost = d.costs[pid] ?? 0;
-    el.textContent = `≈${d.total_min} min audio · ` +
-      (cost > 0 ? `this run ≈ $${cost.toFixed(2)} on OpenAI (Groq & local: $0)` : 'this run is FREE on ' + pid);
-  } catch (e) {}
-}
-
-async function refreshQueue() {
-  try {
-    const r = await fetch('/api/queue');
-    const files = await r.json();
-    lastFiles = files;
-    $('#queueList').innerHTML = files.length === 0
-      ? '<p class="text-slate-400 italic">Queue empty — drop files above</p>'
-      : files.map((f, i) => `
-        <div class="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0 gap-2">
-          <span class="text-slate-700 truncate">${f.name}
-            ${f.done ? '<span class="ml-1 text-[10px] font-bold text-amber-600 bg-amber-100 px-1.5 py-0.5 rounded">DONE BEFORE</span>' : ''}
-          </span>
-          <span class="flex items-center gap-2 shrink-0">
-            <span class="text-xs text-slate-400">${(f.size / 1024 / 1024).toFixed(1)} MB</span>
-            <button data-del="${i}" title="Remove from queue"
-               class="text-xs px-1.5 py-0.5 rounded border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-300">✕</button>
-          </span>
-        </div>`).join('');
-    updateEstimate(files.length > 0);
-
-    // Watch mode: auto-start when genuinely new files land (not on first paint,
-    // not while busy, not for files already seen — failed ones stay put).
-    const names = new Set(files.map(f => f.name));
-    if (firstPoll) {
-      firstPoll = false;
-    } else if ($('#watch')?.checked && !running && files.length > 0) {
-      const fresh = [...names].filter(n => !lastSeen.has(n));
-      if (fresh.length > 0) {
-        conPrint('t-api', `👁 watch: new file(s) → auto-starting (${fresh.join(', ')})`);
-        startTranscription();
-      }
-    }
-    lastSeen = names;
-  } catch (e) {}
-}
-
-async function refreshProcessed() {
-  try {
-    const r = await fetch('/api/processed');
-    const folders = await r.json();
-    $('#processedList').innerHTML = folders.length === 0
-      ? '<p class="text-slate-400 italic">No transcripts yet</p>'
-      : folders.map(f => `
-        <div class="py-2 border-b border-slate-100 last:border-0">
-          <span class="font-medium text-slate-700">📁 ${f.name}</span>
-          ${f.transcripts.map(t => `
-            <div class="flex items-center gap-2 ml-5">
-              <a href="#" onclick="viewTranscript('${f.name}','${t}'); return false"
-                 class="text-blue-600 hover:underline">📄 ${t}</a>
-              <button data-copy-folder="${f.name}" data-copy-file="${t}" title="Copy transcript (+ selected prompt) to clipboard"
-                 class="text-xs px-2 py-0.5 rounded border border-slate-300 text-slate-500 hover:bg-slate-50">📋 copy</button>
-            </div>`).join('')}
-        </div>`).join('');
-  } catch (e) {}
-}
-
-// ── copy-with-prompt ──
-async function loadPrompts() {
-  try {
-    const r = await fetch('/api/prompts');
-    const prompts = await r.json();
-    $('#promptPick').innerHTML = prompts.map(p =>
-      `<option value="${p.id}">${p.id === 'none' ? 'Copy: transcript only' : 'Copy: transcript + ' + p.title}</option>`).join('');
-  } catch (e) {}
-}
-
-async function copyPack(folder, file) {
-  const prompt = $('#promptPick')?.value || 'none';
-  try {
-    const r = await fetch(`/api/pack?folder=${encodeURIComponent(folder)}&file=${encodeURIComponent(file)}&prompt=${prompt}`);
-    if (!r.ok) return conPrint('t-err', '[ERR] copy failed');
-    const text = await r.text();
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (e) {
-      const ta = document.createElement('textarea');
-      ta.value = text; document.body.appendChild(ta); ta.select();
-      document.execCommand('copy'); ta.remove();
-    }
-    conPrint('t-ok', `[OK] copied ${file}${prompt !== 'none' ? ' + prompt' : ''} (${(text.length / 1024).toFixed(0)} KB) — paste into your AI`);
-  } catch (e) { conPrint('t-err', '[ERR] copy failed: ' + e.message); }
-}
-
-// ── transcription ──
-async function startTranscription() {
-  running = true;
-  const provider = $('#provider').value;
-  const p = PROVIDERS[provider] || {};
-  if (p.needs_key && !p.key_configured && !$('#apiKey').value.trim()) {
-    conPrint('t-err', `[ERR] ${provider} needs an API key — paste one in Engine settings first.`);
-    return;
-  }
-  const channel = crypto.randomUUID().slice(0, 12);
-  const body = {
-    provider,
-    model: $('#model').value,
-    language: $('#language').value,
-    normalize: $('#normalize').checked,
-    timestamps: $('#timestamps').checked,
-    segments: $('#segments').checked,
-    api_key: $('#apiKey').value.trim() || undefined,
-    target_dbfs: targetAuto ? null : parseFloat($('#targetDb').value),
-    highpass: $('#highpass').checked,
-    channel,
-  };
-
-  $('#goBtn').disabled = true;
-  $('#goBtn').textContent = '⏳ Processing… watch the console ↓';
-  $('#progressBar').style.width = '2%';
-  conPrint('t-step', `── session ${channel} · provider=${provider} · model=${body.model} ──`);
-  listenSSE(channel);
-
-  try {
-    await fetch('/api/transcribe', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  } catch (e) {
-    conPrint('t-err', '[ERR] ' + e.message);
-    resetUI();
-  }
-}
-
-function listenSSE(channel) {
-  if (eventSource) eventSource.close();
-  eventSource = new EventSource(`/api/sse/${channel}`);
-  let n = 0;
-
-  eventSource.addEventListener('progress', e => {
-    n++;
-    $('#progressBar').style.width = Math.min(95, 3 + n * 4) + '%';
-    conPrint(null, e.data);
-  });
-  eventSource.addEventListener('started', e => conPrint('t-dim', '▸ ' + e.data));
-  eventSource.addEventListener('done', e => {
-    $('#progressBar').style.width = '100%';
-    conPrint('t-ok', '[OK] session complete');
-    try { showResults(JSON.parse(e.data)); } catch (err) {}
-    resetUI(); refreshQueue(); refreshProcessed();
-    eventSource.close();
-  });
-  eventSource.addEventListener('error', e => {
-    if (e.data) conPrint('t-err', '[ERR] ' + e.data);
-    resetUI(); eventSource.close();
-  });
-  eventSource.onerror = () => setTimeout(() => {
-    if (eventSource.readyState === EventSource.CLOSED) resetUI();
-  }, 3000);
-}
-
-// prefix → color class
-function styleFor(line) {
-  if (line.includes('[STEP')) return 't-step';
-  if (line.includes('[OK]')) return 't-ok';
-  if (line.includes('[WARN]')) return 't-warn';
-  if (line.includes('[ERR]')) return 't-err';
-  if (line.includes('[AUDIO]')) return 't-audio';
-  if (line.includes('[API]')) return 't-api';
-  if (line.startsWith('──') || line.startsWith('▸')) return 't-dim';
-  return '';
-}
-
-function conPrint(cls, msg) {
-  const box = $('#console');
-  const line = document.createElement('div');
-  line.className = cls || styleFor(msg);
-  line.textContent = msg;
-  box.appendChild(line);
-  box.scrollTop = box.scrollHeight;   // pin to bottom like a terminal
-  box.classList.add('cursor-blink');
-}
-
-function clearLog() { $('#console').innerHTML = ''; }
-function copyLog() {
-  navigator.clipboard.writeText($('#console').innerText)
-    .then(() => conPrint('t-dim', '(log copied to clipboard)'));
-}
-
-function showResults(result) {
-  const el = $('#resultsSection');
-  el.classList.remove('hidden');
-  if (result.total !== undefined) {
-    $('#resultsList').innerHTML = `
-      <div class="text-sm text-slate-700 mb-2">
-        <strong>${result.successful}</strong> of ${result.total} transcribed
-        ${result.failed > 0 ? `<span class="text-red-500">(${result.failed} failed)</span>` : '<span class="text-green-600">✓ all good</span>'}
-        ${result.ping ? '<span class="text-slate-400">· 📱 ping sent</span>' : ''}
+    <section class="group">
+      <h3>Where to transcribe</h3>
+      <div id="engines" class="choices" role="radiogroup" aria-label="Engine"></div>
+      <div id="keyBox" class="keybox" hidden>
+        <p id="keyState" class="hint"></p>
+        <div class="row">
+          <input type="password" id="apiKey" placeholder="Paste API key" autocomplete="off" spellcheck="false" aria-label="API key">
+          <button id="saveKey" class="btn" type="button">Save key</button>
+        </div>
+        <p id="keyMsg" class="hint" aria-live="polite"></p>
       </div>
-      ${result.results.map(r => `
-        <div class="text-sm ${r.ok ? 'text-green-700' : 'text-red-600'}">
-          ${r.ok ? '✓' : '✗'} ${r.file}${r.ok ? ` — ${r.duration_min} min · ${r.language} · ${r.elapsed_min} min wall` : ` — ${r.error || ''}`}
-        </div>`).join('')}`;
-  }
-}
+    </section>
 
-function resetUI() {
-  running = false;
-  $('#goBtn').disabled = false;
-  $('#goBtn').textContent = '▶ Start Transcription';
-  setTimeout(() => { $('#progressBar').style.width = '0%'; }, 1500);
-}
+    <section class="group">
+      <h3>Speech model</h3>
+      <select id="model" aria-label="Speech model"></select>
+      <p id="modelHint" class="hint"></p>
+    </section>
 
-async function viewTranscript(folder, filename) {
-  try {
-    const r = await fetch(`/api/transcript/${folder}/${filename}`);
-    const text = await r.text();
-    const w = window.open('', '_blank');
-    w.document.write(`<html><head><title>${filename}</title>
-      <style>body{font-family:monospace;max-width:900px;margin:2em auto;white-space:pre-wrap;line-height:1.6;color:#1f2937;}</style>
-      </head><body>${text.replace(/</g,'&lt;')}</body></html>`);
-  } catch (e) {}
-}
-</script>
+    <section class="group">
+      <h3>Transcript</h3>
+      <label class="check"><input type="checkbox" id="timestamps"> Timestamp each paragraph</label>
+      <label class="check"><input type="checkbox" id="segments"> Break paragraphs at pauses</label>
+    </section>
 
+    <section class="group">
+      <h3>Audio clean-up</h3>
+      <label class="check"><input type="checkbox" id="normalize"> Even out the volume before transcribing</label>
+      <div id="audioOpts">
+        <label class="check"><input type="checkbox" id="highpass"> Remove low rumble and hum</label>
+        <label class="check"><input type="checkbox" id="targetAuto"> Choose the loudness automatically</label>
+        <div id="targetRow" class="row" hidden>
+          <input type="range" id="targetDb" min="-30" max="-10" step="1" aria-label="Target loudness">
+          <span id="targetVal" class="mono-val"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="group">
+      <h3>Automation</h3>
+      <label class="check"><input type="checkbox" id="watch"> Start on its own when new files are added</label>
+      <p class="hint">Also picks up files you copy into the queue folder while this page is open.</p>
+    </section>
+
+    <section class="group" id="foldersGroup">
+      <h3>Files</h3>
+      <p class="hint">Everything is kept in <code id="dataDir"></code></p>
+      <div class="row wrap" id="folderButtons">
+        <span class="hint">Open:</span>
+        <button class="btn small" type="button" data-open="transcripts">Transcripts</button>
+        <button class="btn small" type="button" data-open="archive">Original recordings</button>
+        <button class="btn small" type="button" data-open="queue">Queue</button>
+      </div>
+    </section>
+  </div>
+</dialog>
+
+<div id="dragOverlay" class="drag-overlay" hidden>
+  <div><svg aria-hidden="true"><use href="#i-upload"/></svg><p>Drop to add</p></div>
+</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

@@ -4,7 +4,8 @@ Mojidori — Core transcription engine.
 Importable module: used by both CLI (transcribe_lecture.py) and web UI (app.py).
 
 Providers:
-  - local : on-device openai-whisper (private, slower, no key needed)
+  - fast  : on-device faster-whisper (private, free, the default)
+  - local : on-device openai-whisper (optional install, slower)
   - groq  : Groq Cloud whisper-large-v3-turbo (FREE tier, very fast, needs key)
   - openai: OpenAI whisper-1 (paid, needs key)
 
@@ -12,62 +13,65 @@ Log protocol: progress_cb receives plain strings with standard prefixes so any
 frontend can render a terminal-style console:
   [STEP n/m] step headers      [OK] success        [WARN] warning
   [ERR] error                  [AUDIO] audio stage [API] api stage
+
+Status protocol: status_cb(stage, progress, detail) reports where a file is,
+for progress bars. stage is one of audio / download / loading / transcribing /
+saving; progress is 0..1 or None when it can't be measured.
 """
 
+import importlib.util
 import os
 import sys
 import json
 import math
 import re
 import shutil
+import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
+import warnings
 import zipfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Tuple, List, Callable, Dict, Any
 
+from paths import ENV_FILE
+
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 os.environ['PYTHONIOENCODING'] = 'utf-8'
+os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
+os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
+os.environ.setdefault('HF_HUB_VERBOSITY', 'error')  # no "set a HF_TOKEN" notices
+
+# pydub warns at import when FFmpeg is not on PATH; find_ffmpeg() gives it ours.
+warnings.filterwarnings("ignore", message="Couldn't find ff", category=RuntimeWarning)
 
 # Load .env (API keys) if python-dotenv is available — never fatal if missing.
 try:
     from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent / ".env")
+    load_dotenv(ENV_FILE)
 except ImportError:
     pass
 
 AUDIO_VIDEO_EXTENSIONS = {
-    '.mp3', '.mp4', '.wav', '.m4a', '.flac', '.ogg', '.webm',
-    '.avi', '.mov', '.mkv', '.wmv', '.aac', '.wma', '.mpeg', '.mpg'
+    '.mp3', '.mp4', '.wav', '.m4a', '.flac', '.ogg', '.opus', '.webm',
+    '.avi', '.mov', '.mkv', '.wmv', '.aac', '.wma', '.mpeg', '.mpg',
+    '.m4v', '.3gp', '.amr', '.aiff', '.aif',
 }
 
-PRESETS = {
-    "fast": {
-        "model": "small",
-        "normalize_audio": True,
-        "timestamps": False,
-        "segments": True,
-        "language": "en",
-    },
-    "balanced": {
-        "model": "large-v3",
-        "normalize_audio": True,
-        "timestamps": True,
-        "segments": True,
-        "language": "en",
-    },
-    "best": {
-        "model": "large-v3",
-        "normalize_audio": True,
-        "timestamps": True,
-        "segments": True,
-        "language": "en",
-    },
-}
 
+class Cancelled(Exception):
+    """Raised inside a transcription when the user asked to stop."""
+
+
+def _check_cancel(cancel: Optional[threading.Event]) -> None:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+# The ten most-picked languages first, then every other language Whisper knows.
 LANGUAGES = {
     "Auto-detect": None,
     "English": "en",
@@ -79,6 +83,29 @@ LANGUAGES = {
     "Chinese": "zh",
     "Japanese": "ja",
     "Korean": "ko",
+    "Afrikaans": "af", "Albanian": "sq", "Amharic": "am", "Arabic": "ar",
+    "Armenian": "hy", "Assamese": "as", "Azerbaijani": "az", "Bashkir": "ba",
+    "Basque": "eu", "Belarusian": "be", "Bengali": "bn", "Bosnian": "bs",
+    "Breton": "br", "Bulgarian": "bg", "Burmese": "my", "Catalan": "ca",
+    "Croatian": "hr", "Czech": "cs", "Danish": "da", "Dutch": "nl",
+    "Estonian": "et", "Faroese": "fo", "Finnish": "fi", "Galician": "gl",
+    "Georgian": "ka", "Greek": "el", "Gujarati": "gu", "Haitian Creole": "ht",
+    "Hausa": "ha", "Hawaiian": "haw", "Hebrew": "he", "Hindi": "hi",
+    "Hungarian": "hu", "Icelandic": "is", "Indonesian": "id", "Javanese": "jw",
+    "Kannada": "kn", "Kazakh": "kk", "Khmer": "km", "Lao": "lo",
+    "Latin": "la", "Latvian": "lv", "Lingala": "ln", "Lithuanian": "lt",
+    "Luxembourgish": "lb", "Macedonian": "mk", "Malagasy": "mg", "Malay": "ms",
+    "Malayalam": "ml", "Maltese": "mt", "Maori": "mi", "Marathi": "mr",
+    "Mongolian": "mn", "Nepali": "ne", "Norwegian": "no", "Nynorsk": "nn",
+    "Occitan": "oc", "Pashto": "ps", "Persian": "fa", "Polish": "pl",
+    "Punjabi": "pa", "Romanian": "ro", "Russian": "ru", "Sanskrit": "sa",
+    "Serbian": "sr", "Shona": "sn", "Sindhi": "sd", "Sinhala": "si",
+    "Slovak": "sk", "Slovenian": "sl", "Somali": "so", "Sundanese": "su",
+    "Swahili": "sw", "Swedish": "sv", "Tagalog": "tl", "Tajik": "tg",
+    "Tamil": "ta", "Tatar": "tt", "Telugu": "te", "Thai": "th",
+    "Tibetan": "bo", "Turkish": "tr", "Turkmen": "tk", "Ukrainian": "uk",
+    "Urdu": "ur", "Uzbek": "uz", "Vietnamese": "vi", "Welsh": "cy",
+    "Yiddish": "yi", "Yoruba": "yo",
 }
 
 MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
@@ -87,21 +114,19 @@ MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
 # Providers
 # ---------------------------------------------------------------------------
 PROVIDERS: Dict[str, Dict[str, Any]] = {
-    "local": {
-        "label": "Local Whisper (private, no key)",
-        "needs_key": False,
-        "models": MODEL_SIZES,
-        "default_model": "large-v3",
-    },
     "fast": {
-        "label": "Local Fast — faster-whisper (free, ~4x quicker)",
+        "label": "This computer",
+        "blurb": "Private and free. Nothing leaves your machine.",
         "needs_key": False,
-        "models": ["tiny", "base", "small", "medium", "large-v3"],
-        "default_model": "large-v3",
+        "module": "faster_whisper",
+        "models": ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"],
+        "default_model": "small",
     },
     "groq": {
-        "label": "Groq Cloud — FREE tier (fast)",
+        "label": "Groq cloud",
+        "blurb": "Fastest. Free with a Groq key; audio is sent to Groq.",
         "needs_key": True,
+        "module": "groq",
         "env_var": "GROQ_API_KEY",
         "key_url": "https://console.groq.com/keys",
         "models": ["whisper-large-v3-turbo", "whisper-large-v3"],
@@ -109,13 +134,45 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "max_mb": 25,
     },
     "openai": {
-        "label": "OpenAI Whisper API (paid)",
+        "label": "OpenAI cloud",
+        "blurb": "Paid per minute; audio is sent to OpenAI.",
         "needs_key": True,
+        "module": "openai",
         "env_var": "OPENAI_API_KEY",
         "key_url": "https://platform.openai.com/api-keys",
         "models": ["whisper-1"],
         "default_model": "whisper-1",
         "max_mb": 25,
+    },
+    "local": {
+        "label": "This computer (classic Whisper)",
+        "blurb": "The original OpenAI engine. Same models, about 4x slower.",
+        "needs_key": False,
+        "module": "whisper",
+        "models": MODEL_SIZES,
+        "default_model": "large-v3",
+    },
+}
+
+QUALITIES = ("fast", "balanced", "best")
+
+# Which model each quality level means, per engine and per hardware. A laptop
+# CPU cannot run large-v3 in reasonable time, so "balanced" there is `small`.
+QUALITY_MODELS: Dict[str, Dict[str, Dict[str, str]]] = {
+    "fast": {
+        "cpu": {"fast": "base", "balanced": "small", "best": "large-v3-turbo"},
+        "gpu": {"fast": "small", "balanced": "large-v3-turbo", "best": "large-v3"},
+    },
+    "local": {
+        "cpu": {"fast": "base", "balanced": "small", "best": "large-v3"},
+        "gpu": {"fast": "small", "balanced": "large-v3", "best": "large-v3"},
+    },
+    "groq": {
+        "any": {"fast": "whisper-large-v3-turbo", "balanced": "whisper-large-v3-turbo",
+                "best": "whisper-large-v3"},
+    },
+    "openai": {
+        "any": {"fast": "whisper-1", "balanced": "whisper-1", "best": "whisper-1"},
     },
 }
 
@@ -136,8 +193,185 @@ def check_cuda() -> bool:
     try:
         import torch
         return torch.cuda.is_available()
-    except (ImportError, AttributeError, RuntimeError):
+    except (ImportError, AttributeError, RuntimeError, OSError):
         return False
+
+
+def engine_available(provider: str) -> bool:
+    """True if the Python package behind a provider is installed."""
+    module = PROVIDERS.get(provider, {}).get("module")
+    if not module:
+        return False
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def default_provider() -> str:
+    for pid in ("fast", "local"):
+        if engine_available(pid):
+            return pid
+    return "fast"
+
+
+def _cuda_libs_loadable() -> bool:
+    """CTranslate2 aborts the whole process if cuBLAS/cuDNN are missing, so
+    check that they load before ever asking for the GPU."""
+    import ctypes
+    if sys.platform == "win32":
+        names = ("cublas64_12.dll", "cudnn_ops64_9.dll")
+    else:
+        names = ("libcublas.so.12", "libcudnn.so.9")
+    try:
+        for name in names:
+            ctypes.CDLL(name)
+        return True
+    except OSError:
+        return False
+
+
+_gpu_cache: Dict[str, bool] = {}
+
+
+def gpu_usable(provider: str = "fast") -> bool:
+    """Can this engine really run on an NVIDIA GPU here? Cached per engine."""
+    if provider not in _gpu_cache:
+        ok = False
+        if provider == "local":
+            ok = check_cuda()
+        elif provider == "fast":
+            try:
+                import ctranslate2
+                if ctranslate2.get_cuda_device_count() > 0:
+                    ok = _cuda_libs_loadable() or check_cuda()
+            except Exception:
+                ok = False
+        _gpu_cache[provider] = ok
+    return _gpu_cache[provider]
+
+
+def recommend_model(provider: str, quality: str = "balanced") -> str:
+    """The model a quality level maps to for this engine on this hardware."""
+    table = QUALITY_MODELS.get(provider)
+    if not table:
+        return PROVIDERS.get(provider, {}).get("default_model", "small")
+    quality = quality if quality in QUALITIES else "balanced"
+    if "any" in table:
+        return table["any"][quality]
+    return table["gpu" if gpu_usable(provider) else "cpu"][quality]
+
+
+def resolve_model(provider: str, model: Optional[str], quality: str = "balanced") -> str:
+    """An explicit, valid model wins; otherwise the quality level decides."""
+    if model and model != "auto" and model in PROVIDERS.get(provider, {}).get("models", []):
+        return model
+    return recommend_model(provider, quality)
+
+
+# ---------------------------------------------------------------------------
+# FFmpeg — the copy that ships with the imageio-ffmpeg package (the same
+# version on every machine), else one found on PATH. Nothing needs ffprobe.
+# ---------------------------------------------------------------------------
+
+_ffmpeg_path: Optional[str] = None
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def find_ffmpeg() -> Optional[str]:
+    global _ffmpeg_path
+    if _ffmpeg_path and Path(_ffmpeg_path).exists():
+        return _ffmpeg_path
+    found = os.environ.get("MOJIDORI_FFMPEG")
+    if not found:
+        try:
+            import imageio_ffmpeg
+            found = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            found = shutil.which("ffmpeg")
+    _ffmpeg_path = found
+    if found:
+        try:
+            from pydub import AudioSegment
+            AudioSegment.converter = found
+        except ImportError:
+            pass
+    return found
+
+
+def _ffmpeg_reason(stderr: str) -> str:
+    lines = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
+    text = "\n".join(lines)
+    if "does not contain any stream" in text or "matches no streams" in text:
+        return "it has no audio track"
+    if "No such file or directory" in text:
+        return "the file is no longer there"
+    if "Error opening input" in text or "Invalid data found" in text:
+        return "it is damaged or not an audio or video file"
+    return lines[-1][-200:] if lines else "unknown error"
+
+
+def load_audio(path: Path):
+    """Decode any audio/video file to a pydub AudioSegment (16-bit PCM)."""
+    from pydub import AudioSegment
+
+    path = Path(path)
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        if path.suffix.lower() == ".wav":
+            return AudioSegment.from_wav(str(path))
+        raise RuntimeError(
+            "FFmpeg is missing, so this file can't be read. "
+            "Reinstall Mojidori's packages (pip install -r requirements.txt) "
+            "or install FFmpeg.")
+
+    fd, tmp = tempfile.mkstemp(prefix="mojidori_", suffix=".wav")
+    os.close(fd)
+    try:
+        r = subprocess.run(
+            [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(path), "-vn", "-map", "0:a:0",
+             "-acodec", "pcm_s16le", "-f", "wav", tmp],
+            capture_output=True, text=True, errors="replace",
+            creationflags=_NO_WINDOW)
+        if r.returncode != 0:
+            raise RuntimeError(f"Could not read {path.name}: {_ffmpeg_reason(r.stderr)}.")
+        return AudioSegment.from_wav(tmp)
+    finally:
+        cleanup_files([tmp])
+
+
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)")
+_duration_cache: Dict[Tuple[str, int, int], Optional[float]] = {}
+
+
+def probe_duration(path: Path) -> Optional[float]:
+    """Length of a media file in seconds, read from its header. None if unknown."""
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key in _duration_cache:
+        return _duration_cache[key]
+    seconds = None
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        try:
+            r = subprocess.run(
+                [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path)],
+                capture_output=True, text=True, errors="replace", timeout=20,
+                creationflags=_NO_WINDOW)
+            m = _DURATION_RE.search(r.stderr or "")
+            if m:
+                seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        except (subprocess.SubprocessError, OSError):
+            seconds = None
+    if len(_duration_cache) > 500:
+        _duration_cache.clear()
+    _duration_cache[key] = seconds
+    return seconds
 
 
 def format_timestamp(seconds: float) -> str:
@@ -213,14 +447,11 @@ class AudioReport:
                 f"dyn-range {self.dynamic_range_db:.1f} dB · silence {self.silence_ratio*100:.0f}%")
 
 
-def analyze_audio(path: Path) -> AudioReport:
-    """Full diagnostic pass. Raises RuntimeError on unreadable/empty audio."""
-    from pydub import AudioSegment
-
-    try:
-        audio = AudioSegment.from_file(str(path))
-    except Exception as e:
-        raise RuntimeError(f"Could not decode audio ({e}). Is FFmpeg installed?")
+def analyze_audio(path: Path, audio=None) -> AudioReport:
+    """Full diagnostic pass. Raises RuntimeError on unreadable/empty audio.
+    Pass an already-decoded `audio` to skip decoding the file again."""
+    if audio is None:
+        audio = load_audio(path)
 
     rep = AudioReport()
     rep.duration_sec = len(audio) / 1000.0
@@ -302,15 +533,14 @@ def clean_and_normalize(
     enhanced_path is None when the source was already optimal (nothing to fix).
     Raises RuntimeError on fatal audio problems (caller decides: abort or skip).
     """
-    from pydub import AudioSegment
-
     def _log(msg):
         if progress_cb:
             progress_cb(msg)
 
     _log("[AUDIO] ── audio pipeline ──")
     _log(f"[AUDIO] Loading: {input_file.name}")
-    before = analyze_audio(input_file)
+    audio = load_audio(input_file)
+    before = analyze_audio(input_file, audio)
     _log(f"[AUDIO] Before: {before.summary()}")
     for w in before.warnings:
         _log(f"[WARN] {w}")
@@ -322,8 +552,6 @@ def clean_and_normalize(
         _log(f"[AUDIO] Auto target: {target_dbfs:.0f} dBFS ({reason})")
     else:
         _log(f"[AUDIO] Manual target: {target_dbfs:.0f} dBFS")
-
-    audio = AudioSegment.from_file(str(input_file))
 
     # — Pass 0: cleanup (always safe, always applied to the working copy) —
     if highpass:
@@ -506,7 +734,7 @@ def format_transcript(result, include_timestamps=True, include_segments=True,
 
     lang = LANG_NAMES.get(result.get("language", ""), result.get("language", "Unknown"))
     dur_min = result.get("duration", 0) / 60
-    words = len(re.findall(r"[A-Za-z0-9']+", body))
+    words = count_words(body)
     read_min = max(1, round(words / 200))
     meta = meta or {}
     engine = meta.get("engine", "")
@@ -540,6 +768,106 @@ def format_transcript(result, include_timestamps=True, include_segments=True,
     return "\n".join(lines)
 
 
+_TS_PREFIX = re.compile(r"^\[(\d\d:\d\d:\d\d)\] ?", re.M)
+# Japanese and Chinese are written without spaces: count each character.
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+_WORD_RE = re.compile(rf"[{_CJK}]|[^\W_{_CJK}]+(?:['’][^\W_{_CJK}]+)*")
+_BAR_RE = re.compile(r"^={20,}$")
+_RULE_RE = re.compile(r"^-{20,}$")
+
+
+def count_words(text: str) -> int:
+    """Words in any script, ignoring [hh:mm:ss] paragraph stamps."""
+    return len(_WORD_RE.findall(_TS_PREFIX.sub("", text)))
+
+
+def _parse_header_fields(lines: List[str]) -> Dict[str, str]:
+    fields: Dict[str, str] = {}
+    for line in lines:
+        for part in line.split("  ·  "):
+            part = part.strip()
+            if ":" in part:
+                key, value = part.split(":", 1)
+                fields[key.strip().lower()] = value.strip()
+            elif part.endswith("min read"):
+                fields["read"] = part
+            elif part.endswith("to verify"):
+                fields["verify"] = part.lstrip("⚠ ").split()[0]
+    return fields
+
+
+def parse_transcript(text: str) -> Dict[str, Any]:
+    """Split a transcript .txt written by format_transcript back into its
+    parts for display. Text in any other shape comes back as one block."""
+    lines = text.splitlines()
+    bars = [i for i, line in enumerate(lines) if _BAR_RE.match(line)]
+    if len(bars) < 3 or bars[0] != 0 or bars[1] != 2:
+        return {"title": "", "meta": {}, "paragraphs": [{"t": None, "text": text.strip()}],
+                "flagged": [], "parsed": False}
+
+    title = lines[1].strip()
+    meta = _parse_header_fields(lines[bars[1] + 1:bars[2]])
+    end = bars[-2] if len(bars) >= 5 else len(lines)
+    body_lines = lines[bars[2] + 1:end]
+
+    flagged: List[Dict[str, Any]] = []
+    rule = next((i for i, line in enumerate(body_lines) if _RULE_RE.match(line)), None)
+    if rule is not None:
+        for line in body_lines[rule + 2:]:
+            m = _TS_PREFIX.match(line)
+            if m:
+                flagged.append({"t": m.group(1), "text": line[m.end():].strip().strip('"')})
+        body_lines = body_lines[:rule]
+
+    paragraphs: List[Dict[str, Any]] = []
+    for block in re.split(r"\n\s*\n", "\n".join(body_lines).strip()):
+        block = block.strip()
+        if not block:
+            continue
+        m = _TS_PREFIX.match(block)
+        if m:
+            paragraphs.append({"t": m.group(1), "text": block[m.end():].strip()})
+        else:
+            paragraphs.append({"t": None, "text": block})
+    return {"title": title, "meta": meta, "paragraphs": paragraphs,
+            "flagged": flagged, "parsed": True}
+
+
+def read_transcript_meta(path: Path) -> Dict[str, str]:
+    """Header fields (date, language, duration, words…) of a transcript file,
+    read from its first lines only."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            head = [next(f, "").rstrip("\n") for _ in range(8)]
+    except OSError:
+        return {}
+    bars = [i for i, line in enumerate(head) if _BAR_RE.match(line)]
+    if len(bars) < 3:
+        return {}
+    return _parse_header_fields(head[bars[1] + 1:bars[2]])
+
+
+def friendly_error(error: BaseException) -> str:
+    """Turn an engine exception into one sentence a non-programmer can act on."""
+    text = str(error).strip() or error.__class__.__name__
+    low = text.lower()
+    if isinstance(error, MemoryError) or "out of memory" in low or "bad_alloc" in low:
+        return ("This computer ran out of memory. Pick a lighter quality "
+                "(Fast or Balanced) and try again.")
+    if any(s in low for s in ("error code: 401", "invalid api key", "invalid_api_key",
+                              "incorrect api key")):
+        return "The API key was rejected. Check it in Settings."
+    if "error code: 429" in low or "rate limit" in low:
+        return "The cloud service is rate-limiting this key. Wait a minute and try again."
+    if any(s in low for s in ("connection error", "name resolution", "getaddrinfo",
+                              "max retries exceeded", "network is unreachable",
+                              "connecterror", "timed out")):
+        return "No internet connection (or the service is unreachable). Try again when online."
+    if "no space left" in low:
+        return "The disk is full. Free some space and try again."
+    return text
+
+
 # ---------------------------------------------------------------------------
 # API providers — chunked transcription for long lectures
 # ---------------------------------------------------------------------------
@@ -547,9 +875,7 @@ def format_transcript(result, include_timestamps=True, include_segments=True,
 def _split_for_api(audio_path: Path, chunk_min: int, tmpdir: Path,
                    progress_cb: Callable = None) -> List[Tuple[Path, float]]:
     """Split into compressed mp3 chunks. Returns [(chunk_path, offset_sec)]."""
-    from pydub import AudioSegment
-
-    audio = AudioSegment.from_file(str(audio_path))
+    audio = load_audio(audio_path)
     chunk_ms = chunk_min * 60 * 1000
     out: List[Tuple[Path, float]] = []
     if len(audio) <= chunk_ms:
@@ -599,11 +925,17 @@ def transcribe_via_api(
     chunk_min: int = API_CHUNK_MIN,
     retries: int = 3,
     progress_cb: Callable = None,
+    status_cb: Callable = None,
+    cancel: threading.Event = None,
 ) -> Dict[str, Any]:
     """Transcribe via Groq/OpenAI with chunking, retries, and temp cleanup."""
     def _log(msg):
         if progress_cb:
             progress_cb(msg)
+
+    def _status(stage, progress=None, detail=""):
+        if status_cb:
+            status_cb(stage, progress, detail)
 
     if provider == "groq":
         try:
@@ -633,6 +965,9 @@ def transcribe_via_api(
         chunks = _split_for_api(audio_path, chunk_min, tmpdir, progress_cb=_log)
         results, offsets = [], []
         for i, (cp, off) in enumerate(chunks, 1):
+            _check_cancel(cancel)
+            _status("transcribing", (i - 1) / len(chunks),
+                    f"part {i} of {len(chunks)}" if len(chunks) > 1 else "")
             size_mb = cp.stat().st_size / 1024 / 1024
             _log(f"[API] Chunk {i}/{len(chunks)} → {provider} ({model}, {size_mb:.1f} MB)…")
             last_err = None
@@ -649,9 +984,12 @@ def transcribe_via_api(
                 except Exception as e:
                     last_err = e
                     _log(f"[WARN] Chunk {i} attempt {attempt}/{retries} failed: {e}")
-                    time.sleep(2 * attempt)
+                    if attempt < retries:
+                        _check_cancel(cancel)
+                        time.sleep(2 * attempt)
             if last_err is not None:
                 raise RuntimeError(f"Chunk {i} failed after {retries} tries: {last_err}")
+        _status("transcribing", 1.0)
         _log(f"[API] Stitching {len(results)} chunks…")
         return merge_chunk_results(results, offsets, language)
     finally:
@@ -681,7 +1019,10 @@ def test_api_key(provider: str, api_key: str) -> Tuple[bool, str]:
     except ImportError as e:
         return False, f"SDK missing: {e} — pip install {provider}"
     except Exception as e:
-        return False, f"Key rejected: {e}"
+        friendly = friendly_error(e)
+        if friendly.startswith("The API key was rejected"):
+            return False, "That key was rejected. Check that all of it was copied."
+        return False, friendly if friendly != str(e).strip() else f"Key rejected: {e}"
 
 
 # ---------------------------------------------------------------------------
@@ -690,18 +1031,40 @@ def test_api_key(provider: str, api_key: str) -> Tuple[bool, str]:
 
 MODEL_SIZES_GB = {"tiny": "75 MB", "base": "150 MB", "small": "500 MB",
                   "medium": "1.5 GB", "large-v2": "3 GB", "large-v3": "3 GB",
+                  "large-v3-turbo": "1.6 GB",
                   "whisper-large-v3-turbo": "1.6 GB", "whisper-large-v3": "3 GB",
                   "whisper-1": "n/a (cloud)"}
+
+ENGLISH_PROMPT = ("This is an English language lecture. "
+                  "Transcribe only English speech with proper punctuation.")
+
+# The files faster-whisper needs from a model repo (mirrors its own list).
+FAST_MODEL_FILES = ["config.json", "preprocessor_config.json", "model.bin",
+                    "tokenizer.json", "vocabulary.*"]
+
+
+def initial_prompt_for(language: Optional[str]) -> Optional[str]:
+    """The English steering prompt only helps English audio; on anything else
+    it pulls the model toward English, so leave it out."""
+    return ENGLISH_PROMPT if language == "en" else None
+
+
+def fast_model_path(model_name: str) -> Optional[str]:
+    """Folder of an already-downloaded faster-whisper model, or None."""
+    try:
+        from faster_whisper.utils import download_model
+        path = download_model(model_name, local_files_only=True)
+    except Exception:
+        return None
+    return path if (Path(path) / "model.bin").exists() else None
 
 
 def model_cached(provider: str, model_name: str) -> bool:
     """True if the model weights are already on disk (no first-run download)."""
-    home = Path.home()
     if provider == "local":
-        return (home / ".cache" / "whisper" / f"{model_name}.pt").exists()
+        return (Path.home() / ".cache" / "whisper" / f"{model_name}.pt").exists()
     if provider == "fast":
-        d = home / ".cache" / "huggingface" / "hub" / f"models--Systran--faster-whisper-{model_name}"
-        return d.is_dir() and any(d.iterdir())
+        return fast_model_path(model_name) is not None
     return True  # cloud providers hold the model
 
 
@@ -713,31 +1076,157 @@ def warn_if_downloading(provider: str, model_name: str, progress_cb: Callable = 
                         f"This can take a while; later runs are instant.")
 
 
+class _NullWriter:
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def _hub_tqdm(report: Callable[[int, int], None]):
+    """A tqdm class that draws nothing and reports downloaded bytes instead."""
+    from tqdm.auto import tqdm as base_tqdm
+
+    bars: Dict[int, Tuple[float, float]] = {}
+
+    class HubTqdm(base_tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs.pop("name", None)
+            kwargs["file"] = _NullWriter()
+            kwargs["disable"] = False
+            self._counts_bytes = kwargs.get("unit") == "B"
+            super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            out = super().update(n)
+            if self._counts_bytes:
+                bars[id(self)] = (self.n or 0, self.total or 0)
+                done, total = max(bars.values(), key=lambda bar: bar[1])
+                report(int(done), int(total))
+            return out
+
+    return HubTqdm
+
+
+def _download_fast_model_files(model_name: str, report: Callable[[int, int], None]) -> str:
+    import huggingface_hub
+    from faster_whisper import utils as fw_utils
+
+    repo = getattr(fw_utils, "_MODELS", {}).get(model_name, model_name)
+    try:
+        return huggingface_hub.snapshot_download(
+            repo, allow_patterns=FAST_MODEL_FILES, tqdm_class=_hub_tqdm(report))
+    except TypeError:
+        # Older huggingface_hub without tqdm_class: download without byte counts.
+        return fw_utils.download_model(model_name)
+
+
+def ensure_fast_model(
+    model_name: str,
+    progress_cb: Callable = None,
+    status_cb: Callable = None,
+    cancel: threading.Event = None,
+) -> str:
+    """Return the local folder of a faster-whisper model, downloading it on
+    first use with byte-level progress."""
+    cached = fast_model_path(model_name)
+    if cached:
+        return cached
+
+    size = MODEL_SIZES_GB.get(model_name, "?")
+    if progress_cb:
+        progress_cb(f"[WARN] First run — downloading the {model_name} speech model "
+                    f"(~{size}, one time). Later runs start right away.")
+    if status_cb:
+        status_cb("download", None, f"about {size}")
+
+    last = [0.0]
+
+    def _report(done: int, total: int):
+        mb = 1024 * 1024
+        if total < 30 * mb:  # only the small config files are known so far
+            return
+        now = time.time()
+        if now - last[0] < 0.2 and done < total:
+            return
+        last[0] = now
+        if status_cb:
+            status_cb("download", min(1.0, done / total),
+                      f"{done / mb:.0f} of {total / mb:.0f} MB")
+
+    box: Dict[str, Any] = {}
+
+    def _work():
+        try:
+            box["path"] = _download_fast_model_files(model_name, _report)
+        except BaseException as e:  # surfaced on the calling thread below
+            box["error"] = e
+
+    worker = threading.Thread(target=_work, daemon=True, name="model-download")
+    worker.start()
+    while worker.is_alive():
+        worker.join(0.25)
+        _check_cancel(cancel)
+    if "error" in box:
+        raise RuntimeError(
+            "Could not download the speech model. Check your internet "
+            f"connection and try again. ({box['error']})") from box["error"]
+    if progress_cb:
+        progress_cb(f"[OK] Speech model {model_name} downloaded")
+    return box["path"]
+
+
 def transcribe_via_faster_whisper(
     audio_path: Path,
-    model_name: str = "large-v3",
+    model_name: str = "small",
     language: str = None,
     device: str = "auto",
     progress_cb: Callable = None,
+    status_cb: Callable = None,
+    cancel: threading.Event = None,
 ) -> Dict[str, Any]:
     """Same guards as local Whisper, ~4x faster via CTranslate2."""
     def _log(msg):
         if progress_cb:
             progress_cb(msg)
 
+    def _status(stage, progress=None, detail=""):
+        if status_cb:
+            status_cb(stage, progress, detail)
+
     try:
         from faster_whisper import WhisperModel
     except ImportError:
         raise RuntimeError("faster-whisper missing — run: pip install faster-whisper")
 
+    model_dir = ensure_fast_model(model_name, progress_cb, status_cb, cancel)
+    _check_cancel(cancel)
+
     if device == "auto":
-        device = "cuda" if check_cuda() else "cpu"
+        device = "cuda" if gpu_usable("fast") else "cpu"
     compute = "float16" if device == "cuda" else "int8"
+    _status("loading")
     _log(f"[STEP 3/4] Loading faster-whisper ({model_name}) on {device}/{compute}…")
-    fw = WhisperModel(model_name, device=device, compute_type=compute)
+    try:
+        fw = WhisperModel(model_dir, device=device, compute_type=compute)
+    except Exception as e:
+        if device != "cuda":
+            raise
+        _log(f"[WARN] GPU could not be used ({e}) — continuing on the CPU")
+        device, compute = "cpu", "int8"
+        fw = WhisperModel(model_dir, device=device, compute_type=compute)
+    _check_cancel(cancel)
+
+    # Decode with our own FFmpeg and hand over raw samples: the engine's
+    # built-in decoder depends on a PyAV version that matches it.
+    samples = decode_pcm16k(audio_path)
+    _check_cancel(cancel)
+
     _log("[STEP 3/4] Transcribing (fast engine — watch it go)…")
+    _status("transcribing", 0.0)
     segments_gen, info = fw.transcribe(
-        str(audio_path),
+        samples,
         language=language,
         task="transcribe",
         condition_on_previous_text=False,
@@ -745,13 +1234,22 @@ def transcribe_via_faster_whisper(
         log_prob_threshold=-1.0,
         no_speech_threshold=0.6,
         temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-        initial_prompt="This is an English language lecture. "
-                       "Transcribe only English speech with proper punctuation.",
+        initial_prompt=initial_prompt_for(language),
     )
-    segs = [{"start": float(s.start), "end": float(s.end), "text": s.text,
-             "avg_logprob": float(s.avg_logprob),
-             "no_speech_prob": float(s.no_speech_prob)}
-            for s in segments_gen]
+    if not language:
+        _log(f"[OK] Detected language: {LANG_NAMES.get(info.language, info.language)} "
+             f"({info.language_probability * 100:.0f}% sure)")
+    total = float(info.duration or 0)
+    segs = []
+    for s in segments_gen:
+        _check_cancel(cancel)
+        segs.append({"start": float(s.start), "end": float(s.end), "text": s.text,
+                     "avg_logprob": float(s.avg_logprob),
+                     "no_speech_prob": float(s.no_speech_prob)})
+        if total > 0:
+            _status("transcribing", min(1.0, float(s.end) / total),
+                    f"{format_timestamp(s.end)} of {format_timestamp(total)}")
+    _status("transcribing", 1.0)
     return {"text": " ".join(s["text"].strip() for s in segs),
             "segments": segs,
             "language": info.language,
@@ -821,34 +1319,84 @@ def write_vtt(segments: List[Dict[str, Any]], path: Path):
 # Main transcription entry points
 # ---------------------------------------------------------------------------
 
+def decode_pcm16k(path: Path):
+    """Decode to the float32 mono 16 kHz array classic Whisper expects, using
+    our own FFmpeg so nothing has to be on PATH."""
+    import numpy as np
+
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is missing, so this file can't be read.")
+    r = subprocess.run(
+        [ffmpeg, "-nostdin", "-threads", "0", "-i", str(path), "-f", "s16le",
+         "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(WHISPER_RATE), "-"],
+        capture_output=True, creationflags=_NO_WINDOW)
+    if r.returncode != 0:
+        reason = _ffmpeg_reason(r.stderr.decode("utf-8", "replace"))
+        raise RuntimeError(f"Could not read {Path(path).name}: {reason}.")
+    return np.frombuffer(r.stdout, np.int16).flatten().astype(np.float32) / 32768.0
+
+
 def transcribe_file(
     input_file: Path,
     processed_folder: Path,
-    model_name: str = "large-v3",
+    model_name: str = "small",
     language: str = None,
     normalize: bool = True,
     include_timestamps: bool = True,
     include_segments: bool = True,
     device: str = "auto",
-    provider: str = "local",
+    provider: str = "fast",
     api_key: str = None,
     target_dbfs: float = None,
     highpass: bool = True,
     progress_cb: Callable = None,
+    status_cb: Callable = None,
+    cancel: threading.Event = None,
+) -> dict:
+    """Transcribe one file into processed_folder/<name>/. Raises Cancelled if
+    `cancel` is set along the way; a failed or cancelled run leaves nothing
+    half-written behind."""
+    input_file = Path(input_file)
+    base_name = input_file.stem
+    lecture_dir = processed_folder / base_name
+    existed = lecture_dir.exists()
+    lecture_dir.mkdir(parents=True, exist_ok=True)
+    made: List[Path] = []
+    try:
+        return _transcribe_file(
+            input_file, lecture_dir, made, model_name, language, normalize,
+            include_timestamps, include_segments, device, provider, api_key,
+            target_dbfs, highpass, progress_cb, status_cb, cancel)
+    except BaseException:
+        if existed:
+            cleanup_files(made)
+        else:
+            shutil.rmtree(lecture_dir, ignore_errors=True)
+        raise
+
+
+def _transcribe_file(
+    input_file: Path, lecture_dir: Path, made: List[Path],
+    model_name, language, normalize, include_timestamps, include_segments,
+    device, provider, api_key, target_dbfs, highpass,
+    progress_cb, status_cb, cancel,
 ) -> dict:
     t0 = time.time()
+    base_name = input_file.stem
 
     def _log(msg):
         if progress_cb:
             progress_cb(msg)
 
-    base_name = input_file.stem
-    lecture_dir = processed_folder / base_name
-    lecture_dir.mkdir(parents=True, exist_ok=True)
+    def _status(stage, progress=None, detail=""):
+        if status_cb:
+            status_cb(stage, progress, detail)
 
     _log(f"[STEP 1/4] Input: {input_file.name} ({input_file.stat().st_size/1024/1024:.1f} MB)")
 
     # — audio pipeline —
+    _status("audio")
     _log("[STEP 2/4] Audio pipeline…")
     audio_file = input_file
     enhanced = None
@@ -862,6 +1410,7 @@ def transcribe_file(
                           "after": after.summary() if after else "unchanged (already optimal)"}
             if enhanced:
                 audio_file = enhanced
+                made.append(enhanced)
         except RuntimeError as e:
             _log(f"[ERR] Audio pipeline: {e}")
             raise
@@ -873,6 +1422,7 @@ def transcribe_file(
         except RuntimeError as e:
             _log(f"[ERR] {e}")
             raise
+    _check_cancel(cancel)
 
     # — transcription —
     _log("[STEP 3/4] Transcription…")
@@ -880,27 +1430,36 @@ def transcribe_file(
     if provider in ("groq", "openai"):
         if not key:
             raise RuntimeError(
-                f"No API key for {provider}. Add one in the app settings or set "
-                f"{PROVIDERS[provider]['env_var']}.")
+                f"No API key for {PROVIDERS[provider]['label']}. Add one in Settings.")
         _log(f"[API] Provider: {provider} · model: {model_name}")
+        _status("transcribing", 0.0)
         wp_result = transcribe_via_api(
             audio_file, provider, key, model=model_name,
-            language=language, progress_cb=_log)
+            language=language, progress_cb=_log, status_cb=status_cb, cancel=cancel)
     elif provider == "fast":
-        warn_if_downloading("fast", model_name, _log)
         wp_result = transcribe_via_faster_whisper(
             audio_file, model_name=model_name, language=language,
-            device=device, progress_cb=_log)
+            device=device, progress_cb=_log, status_cb=status_cb, cancel=cancel)
     else:
-        import whisper
+        try:
+            import whisper
+        except ImportError:
+            raise RuntimeError(
+                "Classic Whisper is not installed — run: "
+                "pip install -r requirements-classic.txt")
         if device == "auto":
             device = "cuda" if check_cuda() else "cpu"
+        if not model_cached("local", model_name):
+            _status("download", None, f"about {MODEL_SIZES_GB.get(model_name, '?')}")
         warn_if_downloading("local", model_name, _log)
         _log(f"[STEP 3/4] Loading local Whisper ({model_name}) on {device}…")
         model = whisper.load_model(model_name, device=device)
+        _check_cancel(cancel)
+        _status("transcribing", None)
         _log("[STEP 3/4] Transcribing (this is the slow part — watch GPU/CPU)…")
+        samples = decode_pcm16k(audio_file)
         wp_result = model.transcribe(
-            str(audio_file),
+            samples,
             language=language,
             verbose=False,
             task="transcribe",
@@ -913,11 +1472,13 @@ def transcribe_file(
             compression_ratio_threshold=2.4,
             logprob_threshold=-1.0,
             no_speech_threshold=0.6,
-            initial_prompt="This is an English language lecture. "
-                           "Transcribe only English speech with proper punctuation.",
+            initial_prompt=initial_prompt_for(language),
         )
+        wp_result.setdefault("duration", len(samples) / WHISPER_RATE)
+    _check_cancel(cancel)
 
     # — format & save —
+    _status("saving")
     _log("[STEP 4/4] Formatting + saving…")
     engine = (f"{provider} {model_name}" if provider in ("local", "fast")
               else f"{provider}/{model_name}")
@@ -935,6 +1496,7 @@ def transcribe_file(
 
     elapsed = time.time() - t0
     stats = {
+        "name": base_name,
         "language": wp_result.get("language", "Unknown"),
         "duration_min": round(wp_result.get("duration", 0) / 60, 1),
         "chars": len(formatted),
@@ -960,18 +1522,20 @@ def transcribe_file(
 def transcribe_queue(
     queue_folder: Path,
     processed_folder: Path,
-    model_name: str = "large-v3",
+    model_name: str = "small",
     language: str = None,
     normalize: bool = True,
     include_timestamps: bool = True,
     include_segments: bool = True,
     device: str = "auto",
-    provider: str = "local",
+    provider: str = "fast",
     api_key: str = None,
     target_dbfs: float = None,
     highpass: bool = True,
     archive_dir: Path = None,
     progress_cb: Callable = None,
+    status_cb: Callable = None,
+    cancel: threading.Event = None,
 ) -> dict:
     files = get_audio_files(queue_folder)
     if not files:
@@ -993,7 +1557,7 @@ def transcribe_queue(
                 normalize=normalize, include_timestamps=include_timestamps,
                 include_segments=include_segments, device=device, provider=provider,
                 api_key=api_key, target_dbfs=target_dbfs, highpass=highpass,
-                progress_cb=_log)
+                progress_cb=_log, status_cb=status_cb, cancel=cancel)
             if archive_dir is not None:
                 try:
                     dest = archive_original(f, archive_dir)
@@ -1002,6 +1566,10 @@ def transcribe_queue(
                     _log(f"[WARN] Could not archive original: {e}")
             results.append({"file": f.name, "ok": True, **r["stats"]})
             successful += 1
+        except Cancelled:
+            if progress_cb:
+                progress_cb(f"[{i}/{len(files)} {f.name}] [WARN] Cancelled")
+            break
         except Exception as e:
             if progress_cb:
                 progress_cb(f"[{i}/{len(files)} {f.name}] [ERR] {e}")
