@@ -32,13 +32,6 @@ pause
 exit /b 0
 
 :have_python
-REM --- ffmpeg check (start.py also checks, this preinstalls it silently) ---
-where ffmpeg >nul 2>&1
-if errorlevel 1 (
-    echo  FFmpeg not found. Installing via winget (one-time)...
-    winget install -e --id Gyan.FFmpeg --silent --accept-package-agreements --accept-source-agreements
-)
-
 echo.
 echo  Starting Mojidori...
 echo.
