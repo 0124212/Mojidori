@@ -1,44 +1,104 @@
-name: Build Windows EXE
+name: Build
 
-# Push a tag like v0.1.0 and a ready-to-run Windows build appears
-# under GitHub Releases a few minutes later. Nothing to do by hand.
+# Every pull request and push to main: run the tests, build the app for
+# Windows, macOS and Linux, and transcribe a real recording with each build.
+# Push a tag like v0.3.0 and the same builds are attached to a GitHub Release.
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Install CPU-only dependencies
+          python-version: '3.12'
+          cache: pip
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pytest
+      - name: Test
+        run: python -m pytest tests -q
 
-      - name: Check FFmpeg present (needed by tests, not the bundle)
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: Mojidori-win64.zip
+            exe: dist/Mojidori/Mojidori.exe
+          - os: macos-latest
+            asset: Mojidori-macos-arm64.zip
+            exe: dist/Mojidori/Mojidori
+          - os: ubuntu-latest
+            asset: Mojidori-linux-x86_64.tar.gz
+            exe: dist/Mojidori/Mojidori
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install
         run: |
-          ffmpeg -version
-        continue-on-error: true
-
-      - name: Build EXE
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build
         run: pyinstaller mojidori.spec --noconfirm
 
-      - name: Zip portable folder
-        run: Compress-Archive -Path dist\Mojidori\* -DestinationPath Mojidori-win64.zip
+      - name: Transcribe a recording with the built app
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o jfk.flac https://github.com/openai/whisper/raw/main/tests/jfk.flac
+          python tests/smoke_app.py --audio jfk.flac --expect country -- "${{ matrix.exe }}"
 
-      - name: Publish to Releases
-        uses: softprops/action-gh-release@v2
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist\Mojidori -DestinationPath ${{ matrix.asset }}
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/Mojidori ${{ matrix.asset }}
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf ${{ matrix.asset }} -C dist Mojidori
+
+      - uses: actions/upload-artifact@v4
         with:
-          files: Mojidori-win64.zip
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
           generate_release_notes: true
