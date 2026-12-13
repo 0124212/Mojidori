@@ -424,7 +424,7 @@ class Installer:
             part = wheel.with_name(wheel.name + ".part")
             have = part.stat().st_size if part.exists() else 0
             # The wheel and what comes out of it sit side by side for a moment.
-            needed = int((pkg["size"] - have) + pkg["size"] * 1.25)
+            needed = int((pkg["size"] - have) + pkg["size"] * 1.6)
             free = shutil.disk_usage(self.folder).free
             if free < needed:
                 raise InstallError(
