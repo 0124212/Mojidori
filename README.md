@@ -175,12 +175,12 @@ pyinstaller mojidori.spec --noconfirm    # result: dist/Mojidori/ (dist/Mojidori
 On Windows, [Inno Setup](https://jrsoftware.org/isinfo.php) turns that folder into the installer:
 
 ```
-iscc /DAppVersion=0.3.0 packaging\windows\mojidori.iss    # result: dist\Mojidori-Setup.exe
+iscc /DAppVersion=0.3.1 packaging\windows\mojidori.iss    # result: dist\Mojidori-Setup.exe
 ```
 
 A file named `portable.txt` next to the program makes it keep its data there, which is all that separates the portable zip from the installed app.
 
-GitHub Actions does all of this on every pull request, then installs the result, opens its window, transcribes a recording with it and uninstalls it. To publish, set `VERSION` and push the matching tag (`v0.3.0`); the builds are attached to a new release.
+GitHub Actions does all of this on every pull request, then installs the result, opens its window, transcribes a recording with it and uninstalls it. To publish, set `VERSION` and push the matching tag (`v0.3.1`); the builds are attached to a new release.
 
 The legacy command-line mode is still there: `python start.py --cli`.
 

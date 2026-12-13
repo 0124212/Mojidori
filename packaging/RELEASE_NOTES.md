@@ -15,4 +15,6 @@ The builds are not signed with a paid developer certificate, so the first launch
 
 Have an NVIDIA graphics card? Mojidori offers to set it up on first start (one download of about 570 MB, nothing else to install).
 
-While a file is transcribing, the bar shows the percent and the words appear as they are recognized. A quiet voice memo is turned up automatically; a pause or a single loud moment does not undo that. The window follows the computer's light or dark setting.
+While a file is transcribing, the bar shows the percent and the words appear as they are recognized. A quiet voice memo is turned up automatically; a pause or a single loud moment does not undo that.
+
+Settings → Appearance can follow this computer, or stay on Light, Dark, or Black. Black is pure black, for OLED screens. Light and Dark are unchanged, and they share the same blue accent.
