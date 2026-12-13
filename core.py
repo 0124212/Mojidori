@@ -38,13 +38,18 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional, Tuple, List, Callable, Dict, Any
 
-from paths import ENV_FILE
+import gpu
+from paths import ENV_FILE, FROZEN, MODELS_DIR
 
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 os.environ['PYTHONIOENCODING'] = 'utf-8'
 os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
 os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
 os.environ.setdefault('HF_HUB_VERBOSITY', 'error')  # no "set a HF_TOKEN" notices
+if FROZEN and not (os.environ.get('HF_HOME') or os.environ.get('HF_HUB_CACHE')):
+    # The app keeps its speech models with its other downloads, so that
+    # uninstalling it gives the disk space back.
+    os.environ['HF_HUB_CACHE'] = str(MODELS_DIR)
 
 # pydub warns at import when FFmpeg is not on PATH; find_ffmpeg() gives it ours.
 warnings.filterwarnings("ignore", message="Couldn't find ff", category=RuntimeWarning)
@@ -215,40 +220,36 @@ def default_provider() -> str:
     return "fast"
 
 
-def _cuda_libs_loadable() -> bool:
-    """CTranslate2 aborts the whole process if cuBLAS/cuDNN are missing, so
-    check that they load before ever asking for the GPU."""
-    import ctypes
-    if sys.platform == "win32":
-        names = ("cublas64_12.dll", "cudnn_ops64_9.dll")
-    else:
-        names = ("libcublas.so.12", "libcudnn.so.9")
-    try:
-        for name in names:
-            ctypes.CDLL(name)
-        return True
-    except OSError:
-        return False
-
-
 _gpu_cache: Dict[str, bool] = {}
 
 
 def gpu_usable(provider: str = "fast") -> bool:
-    """Can this engine really run on an NVIDIA GPU here? Cached per engine."""
+    """Can this engine really run on an NVIDIA GPU here?"""
+    if provider == "fast":
+        if gpu.ready():
+            return True
+        # PyTorch with CUDA brings the same NVIDIA libraries along.
+        if "fast" not in _gpu_cache:
+            _gpu_cache["fast"] = (gpu.device_count() > 0 and engine_available("local")
+                                  and check_cuda())
+        return _gpu_cache["fast"]
     if provider not in _gpu_cache:
-        ok = False
-        if provider == "local":
-            ok = check_cuda()
-        elif provider == "fast":
-            try:
-                import ctranslate2
-                if ctranslate2.get_cuda_device_count() > 0:
-                    ok = _cuda_libs_loadable() or check_cuda()
-            except Exception:
-                ok = False
-        _gpu_cache[provider] = ok
+        _gpu_cache[provider] = check_cuda() if provider == "local" else False
     return _gpu_cache[provider]
+
+
+# Rough graphics memory each model needs with the built-in engine (float16).
+GPU_MODEL_MB = {"large-v3": 5000, "large-v2": 5000, "large-v3-turbo": 3000, "medium": 3000}
+
+
+def _fits_gpu(model: str, vram_mb: Optional[int]) -> str:
+    """`model`, or the next smaller one the card's memory can hold."""
+    if not vram_mb:
+        return model
+    for candidate in (model, "large-v3-turbo"):
+        if GPU_MODEL_MB.get(candidate, 0) <= min(vram_mb, GPU_MODEL_MB.get(model, 0)):
+            return candidate
+    return "small"
 
 
 def recommend_model(provider: str, quality: str = "balanced") -> str:
@@ -259,7 +260,9 @@ def recommend_model(provider: str, quality: str = "balanced") -> str:
     quality = quality if quality in QUALITIES else "balanced"
     if "any" in table:
         return table["any"][quality]
-    return table["gpu" if gpu_usable(provider) else "cpu"][quality]
+    if not gpu_usable(provider):
+        return table["cpu"][quality]
+    return _fits_gpu(table["gpu"][quality], gpu.vram_mb())
 
 
 def resolve_model(provider: str, model: Optional[str], quality: str = "balanced") -> str:
@@ -333,7 +336,7 @@ def load_audio(path: Path):
              "-i", str(path), "-vn", "-map", "0:a:0",
              "-acodec", "pcm_s16le", "-f", "wav", tmp],
             capture_output=True, text=True, errors="replace",
-            creationflags=_NO_WINDOW)
+            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
         if r.returncode != 0:
             raise RuntimeError(f"Could not read {path.name}: {_ffmpeg_reason(r.stderr)}.")
         return AudioSegment.from_wav(tmp)
@@ -362,7 +365,7 @@ def probe_duration(path: Path) -> Optional[float]:
             r = subprocess.run(
                 [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path)],
                 capture_output=True, text=True, errors="replace", timeout=20,
-                creationflags=_NO_WINDOW)
+                stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
             m = _DURATION_RE.search(r.stderr or "")
             if m:
                 seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -872,6 +875,23 @@ def friendly_error(error: BaseException) -> str:
 # API providers — chunked transcription for long lectures
 # ---------------------------------------------------------------------------
 
+def _export_mp3(segment, dest: Path) -> None:
+    """Write a pydub segment as a small mono mp3 (64k, 16 kHz)."""
+    wav = dest.with_suffix(".wav")
+    try:
+        segment.export(str(wav), format="wav")  # pydub writes WAV without FFmpeg
+        r = subprocess.run(
+            [find_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(wav), "-ac", "1", "-ar", "16000", "-b:a", "64k", str(dest)],
+            capture_output=True, text=True, errors="replace",
+            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        if r.returncode != 0:
+            raise RuntimeError(f"Could not prepare the audio for upload: "
+                               f"{_ffmpeg_reason(r.stderr)}.")
+    finally:
+        cleanup_files([wav])
+
+
 def _split_for_api(audio_path: Path, chunk_min: int, tmpdir: Path,
                    progress_cb: Callable = None) -> List[Tuple[Path, float]]:
     """Split into compressed mp3 chunks. Returns [(chunk_path, offset_sec)]."""
@@ -886,8 +906,7 @@ def _split_for_api(audio_path: Path, chunk_min: int, tmpdir: Path,
     for i in range(n):
         seg = audio[i * chunk_ms:(i + 1) * chunk_ms]
         cp = tmpdir / f"chunk_{i:03d}.mp3"
-        seg.export(str(cp), format="mp3", bitrate="64k",
-                   parameters=["-ac", "1", "-ar", "16000"])
+        _export_mp3(seg, cp)
         out.append((cp, i * chunk_ms / 1000.0))
     return out
 
@@ -1210,57 +1229,64 @@ def transcribe_via_faster_whisper(
     model_dir = ensure_fast_model(model_name, progress_cb, status_cb, cancel)
     _check_cancel(cancel)
 
+    def _run(device: str, compute: str) -> Dict[str, Any]:
+        _status("loading")
+        _log(f"[STEP 3/4] Loading faster-whisper ({model_name}) on {device}/{compute}…")
+        fw = WhisperModel(model_dir, device=device, compute_type=compute)
+        _check_cancel(cancel)
+
+        # Decode with our own FFmpeg and hand over raw samples: the engine's
+        # built-in decoder depends on a PyAV version that matches it.
+        samples = decode_pcm16k(audio_path)
+        _check_cancel(cancel)
+
+        _log("[STEP 3/4] Transcribing (fast engine — watch it go)…")
+        _status("transcribing", 0.0)
+        segments_gen, info = fw.transcribe(
+            samples,
+            language=language,
+            task="transcribe",
+            condition_on_previous_text=False,
+            compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6,
+            temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+            initial_prompt=initial_prompt_for(language),
+        )
+        if not language:
+            _log(f"[OK] Detected language: {LANG_NAMES.get(info.language, info.language)} "
+                 f"({info.language_probability * 100:.0f}% sure)")
+        total = float(info.duration or 0)
+        segs = []
+        for s in segments_gen:
+            _check_cancel(cancel)
+            segs.append({"start": float(s.start), "end": float(s.end), "text": s.text,
+                         "avg_logprob": float(s.avg_logprob),
+                         "no_speech_prob": float(s.no_speech_prob)})
+            if total > 0:
+                _status("transcribing", min(1.0, float(s.end) / total),
+                        f"{format_timestamp(s.end)} of {format_timestamp(total)}")
+        _status("transcribing", 1.0)
+        return {"text": " ".join(s["text"].strip() for s in segs),
+                "segments": segs,
+                "language": info.language,
+                "duration": float(info.duration),
+                "device": device}
+
     if device == "auto":
         device = "cuda" if gpu_usable("fast") else "cpu"
-    compute = "float16" if device == "cuda" else CPU_COMPUTE_TYPE
-    _status("loading")
-    _log(f"[STEP 3/4] Loading faster-whisper ({model_name}) on {device}/{compute}…")
+    if device != "cuda":
+        return _run(device, CPU_COMPUTE_TYPE)
     try:
-        fw = WhisperModel(model_dir, device=device, compute_type=compute)
+        return _run("cuda", gpu.compute_type())
+    except Cancelled:
+        raise
     except Exception as e:
-        if device != "cuda":
-            raise
-        _log(f"[WARN] GPU could not be used ({e}) — continuing on the CPU")
-        device, compute = "cpu", CPU_COMPUTE_TYPE
-        fw = WhisperModel(model_dir, device=device, compute_type=compute)
-    _check_cancel(cancel)
-
-    # Decode with our own FFmpeg and hand over raw samples: the engine's
-    # built-in decoder depends on a PyAV version that matches it.
-    samples = decode_pcm16k(audio_path)
-    _check_cancel(cancel)
-
-    _log("[STEP 3/4] Transcribing (fast engine — watch it go)…")
-    _status("transcribing", 0.0)
-    segments_gen, info = fw.transcribe(
-        samples,
-        language=language,
-        task="transcribe",
-        condition_on_previous_text=False,
-        compression_ratio_threshold=2.4,
-        log_prob_threshold=-1.0,
-        no_speech_threshold=0.6,
-        temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-        initial_prompt=initial_prompt_for(language),
-    )
-    if not language:
-        _log(f"[OK] Detected language: {LANG_NAMES.get(info.language, info.language)} "
-             f"({info.language_probability * 100:.0f}% sure)")
-    total = float(info.duration or 0)
-    segs = []
-    for s in segments_gen:
-        _check_cancel(cancel)
-        segs.append({"start": float(s.start), "end": float(s.end), "text": s.text,
-                     "avg_logprob": float(s.avg_logprob),
-                     "no_speech_prob": float(s.no_speech_prob)})
-        if total > 0:
-            _status("transcribing", min(1.0, float(s.end) / total),
-                    f"{format_timestamp(s.end)} of {format_timestamp(total)}")
-    _status("transcribing", 1.0)
-    return {"text": " ".join(s["text"].strip() for s in segs),
-            "segments": segs,
-            "language": info.language,
-            "duration": float(info.duration)}
+        # A driver that is too old, a card that is out of memory, a missing
+        # library: none of them should cost the user the transcript.
+        _log(f"[WARN] {gpu.failed(e)}")
+        _log("[WARN] Carrying on with the processor, which is slower.")
+        return _run("cpu", CPU_COMPUTE_TYPE)
 
 
 UNCERTAIN_LOGPROB = -0.8  # avg_logprob below this ⇒ worth a re-listen
@@ -1337,7 +1363,7 @@ def decode_pcm16k(path: Path):
     r = subprocess.run(
         [ffmpeg, "-nostdin", "-threads", "0", "-i", str(path), "-f", "s16le",
          "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(WHISPER_RATE), "-"],
-        capture_output=True, creationflags=_NO_WINDOW)
+        capture_output=True, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
     if r.returncode != 0:
         reason = _ffmpeg_reason(r.stderr.decode("utf-8", "replace"))
         raise RuntimeError(f"Could not read {Path(path).name}: {reason}.")
