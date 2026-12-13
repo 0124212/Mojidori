@@ -22,6 +22,7 @@
   <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.2v.3"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V8l8-2v9"/><circle cx="7" cy="17" r="2"/><circle cx="15" cy="15" r="2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6"/><path d="M9 16h6"/></symbol>
 </svg>
 
@@ -114,6 +115,20 @@
     </details>
   </section>
 
+  <!-- One-time offer to set up an NVIDIA graphics card -->
+  <section id="gpuCard" class="card tip" hidden>
+    <svg class="tip-icon" aria-hidden="true"><use href="#i-bolt"/></svg>
+    <div class="tip-main">
+      <h2 id="gpuTitle"></h2>
+      <p id="gpuText" aria-live="polite"></p>
+      <div id="gpuBarWrap" class="bar" hidden><div id="gpuBar" class="bar-fill"></div></div>
+      <div class="row wrap">
+        <button id="gpuGo" class="btn primary small" type="button"></button>
+        <button id="gpuLater" class="link" type="button"></button>
+      </div>
+    </div>
+  </section>
+
   <!-- 4. Transcripts -->
   <section id="libraryCard" class="card">
     <div class="card-head">
@@ -195,6 +210,16 @@
       <p id="modelHint" class="hint"></p>
     </section>
 
+    <section class="group" id="gpuGroup" hidden>
+      <h3>Graphics card</h3>
+      <p id="gpuState"></p>
+      <p id="gpuStateHint" class="hint"></p>
+      <div class="row wrap" id="gpuButtons">
+        <button id="gpuSetup" class="btn small" type="button"></button>
+        <button id="gpuRemove" class="btn small" type="button">Remove the download</button>
+      </div>
+    </section>
+
     <section class="group">
       <h3>Transcript</h3>
       <label class="check"><input type="checkbox" id="timestamps"> Timestamp each paragraph</label>
@@ -230,6 +255,8 @@
         <button class="btn small" type="button" data-open="queue">Queue</button>
       </div>
     </section>
+
+    <p id="about" class="hint about"></p>
   </div>
 </dialog>
 

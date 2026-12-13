@@ -163,6 +163,7 @@ function setSettings(changes) {
   renderSettings();
   renderQueue();
   renderFooter();
+  renderGpu();
 }
 
 async function flushSettings() {
@@ -272,6 +273,120 @@ function renderFooter() {
   $("#footEngine").textContent = p.needs_key
     ? `${p.label} · ${currentModel()}`
     : `Runs on this computer · ${currentModel()} model${p.gpu ? " · GPU" : ""}`;
+}
+
+// ── graphics card ───────────────────────────────────────────────────────
+
+const gpuBusy = g => g.state === "downloading" || g.state === "unpacking";
+const gpuName = g => g.name || "NVIDIA graphics card";
+const mb = bytes => Math.round(bytes / 1e6);
+
+function gpuProgress(g) {
+  if (g.state === "unpacking") return "Unpacking…";
+  return g.total ? `Downloading · ${mb(g.done)} of ${mb(g.total)} MB` : "Starting the download…";
+}
+
+function renderGpu() {
+  const g = state.system.gpu, busy = gpuBusy(g), failed = g.state === "error";
+  const offer = g.present && g.can_install && !g.ready && !g.problem
+    && state.system.providers.fast.available;
+
+  // The card on the main page: an offer, then the progress of the download.
+  $("#gpuCard").hidden = !(offer && (busy || failed || state.settings.gpu_hint));
+  $("#gpuTitle").textContent = busy ? "Setting up the graphics card"
+    : failed ? "The graphics card set-up did not finish"
+    : "Transcribe faster with your graphics card";
+  $("#gpuText").textContent = busy ? `${gpuProgress(g)}. You can keep using Mojidori meanwhile.`
+    : failed ? g.message
+    : `This computer has an ${gpuName(g)}. Mojidori can use it to transcribe many times faster `
+      + `than the processor. It needs a one-time download of ${g.download_mb} MB.`;
+  const wrap = $("#gpuBarWrap");
+  wrap.hidden = !busy;
+  wrap.classList.toggle("indeterminate", busy && (g.state === "unpacking" || !g.total));
+  if (busy && g.total) $("#gpuBar").style.width = Math.round(g.done / g.total * 100) + "%";
+  $("#gpuGo").hidden = busy;
+  $("#gpuGo").textContent = failed ? "Try again" : "Set it up";
+  $("#gpuLater").textContent = busy ? "Cancel" : "Not now";
+
+  // The section in Settings: always says what is being used and why.
+  $("#gpuGroup").hidden = !(g.can_install || g.present);
+  const memory = g.vram_mb ? ` (${Math.round(g.vram_mb / 1024)} GB)` : "";
+  let line, hint;
+  if (g.off) {
+    line = "Turned off";
+    hint = "MOJIDORI_GPU is set to off, so Mojidori transcribes on the processor.";
+  } else if (!g.present) {
+    line = "No NVIDIA graphics card found";
+    hint = "Mojidori transcribes on the processor. That works everywhere; it is just slower.";
+  } else if (g.problem) {
+    line = `${gpuName(g)}${memory} · not working`;
+    hint = `${g.problem} Mojidori is transcribing on the processor meanwhile.`;
+  } else if (g.ready) {
+    line = `${gpuName(g)}${memory} · in use`;
+    hint = "The built-in engine transcribes on the graphics card.";
+  } else if (busy) {
+    line = `${gpuName(g)}${memory} · setting up`;
+    hint = gpuProgress(g);
+  } else if (!g.can_install) {
+    line = `${gpuName(g)}${memory} · not in use`;
+    hint = "Mojidori has no graphics card download for this kind of computer.";
+  } else {
+    line = `${gpuName(g)}${memory} · not set up`;
+    hint = failed ? g.message
+      : `Transcribing on the processor for now. Setting up downloads ${g.download_mb} MB once.`;
+  }
+  $("#gpuState").textContent = line;
+  $("#gpuStateHint").textContent = hint;
+  const canSetUp = offer || busy || !!g.problem;
+  $("#gpuSetup").hidden = !canSetUp;
+  $("#gpuSetup").textContent = busy ? "Cancel" : (failed || g.problem) ? "Try again" : "Set up";
+  $("#gpuRemove").hidden = !g.installed || busy;
+  $("#gpuButtons").hidden = !canSetUp && $("#gpuRemove").hidden;
+}
+
+let gpuTimer = null;
+
+async function pollGpu() {
+  clearTimeout(gpuTimer);
+  const before = state.system.gpu;
+  try { state.system.gpu = await api("/api/gpu"); } catch (e) { /* keep the last answer */ }
+  const g = state.system.gpu;
+  if (gpuBusy(g)) {
+    renderGpu();
+    gpuTimer = setTimeout(pollGpu, 700);
+    return;
+  }
+  if (g.ready && !before.ready) toast("Graphics card ready. Transcriptions now run on it.");
+  await refreshSystem();  // the recommended speech models change with the hardware
+}
+
+async function gpuAction(action) {
+  let ok = true;
+  try {
+    state.system.gpu = await api("/api/gpu/" + action, { method: "POST" });
+  } catch (e) {
+    ok = false;
+    toast(e.message, "err");
+  }
+  renderGpu();
+  pollGpu();
+  return ok;
+}
+
+function gpuButton() {
+  const g = state.system.gpu;
+  gpuAction(gpuBusy(g) ? "cancel" : g.problem ? "retry" : "install");
+}
+
+function gpuLater() {
+  if (gpuBusy(state.system.gpu)) return gpuAction("cancel");
+  setSettings({ gpu_hint: false });
+}
+
+async function removeGpu() {
+  if (!confirm("Remove the graphics card download? Mojidori will transcribe on the processor "
+    + "until you set it up again.")) return;
+  if (await gpuAction("remove")) toast("Removed. Mojidori now transcribes on the processor.");
 }
 
 function renderNotice() {
@@ -501,7 +616,7 @@ function applyStatus(snap) {
   if (state.wasRunning && !snap.running) {
     refreshQueue();
     refreshLibrary();
-    refreshSystem();
+    refreshSystem();  // also picks up a graphics card that gave up mid-job
   }
   if (state.wasRunning !== snap.running) renderQueue();
   state.wasRunning = snap.running;
@@ -805,6 +920,7 @@ async function refreshSystem() {
     renderQueue();
     renderFooter();
     renderNotice();
+    renderGpu();
   } catch (e) { /* keep what we have */ }
 }
 
@@ -846,6 +962,11 @@ function wire() {
     const button = e.target.closest("[data-open]");
     if (button) openFolder(button.dataset.open);
   });
+
+  $("#gpuGo").addEventListener("click", gpuButton);
+  $("#gpuLater").addEventListener("click", gpuLater);
+  $("#gpuSetup").addEventListener("click", gpuButton);
+  $("#gpuRemove").addEventListener("click", removeGpu);
 
   $("#search").addEventListener("input", renderLibrary);
   $("#openTranscripts").addEventListener("click", () => openFolder("transcripts"));
@@ -895,10 +1016,14 @@ async function boot() {
   $("#dataDir").textContent = state.system.data_dir;
   $("#foldersGroup").querySelector("#folderButtons").hidden = !state.system.can_open_folders;
 
+  $("#about").textContent = `Mojidori ${state.system.version}`;
+
   wire();
   renderSettings();
   renderFooter();
   renderNotice();
+  renderGpu();
+  if (gpuBusy(state.system.gpu)) pollGpu();
   await Promise.all([refreshLibrary(), refreshQueue()]);
   await pollStatus();
   setInterval(refreshQueue, 5000);
