@@ -39,7 +39,7 @@ class JobManager:
             "started_at": None, "finished_at": None,
             "files": [], "current": None,
             "stage": None, "progress": None, "detail": "", "eta_sec": None,
-            "engine": None, "model": None,
+            "live": "", "engine": None, "model": None,
         }
 
     # ── public API ──────────────────────────────────────────────────────
@@ -135,7 +135,7 @@ class JobManager:
         return min(1.0, done / sum(weights))
 
     def _set_status(self, stage: str, progress: Optional[float] = None,
-                    detail: str = "") -> None:
+                    detail: str = "", text: str = None) -> None:
         now = time.time()
         with self._lock:
             st = self._state
@@ -143,6 +143,11 @@ class JobManager:
                 st["_stage_started"] = now
                 st["_stage_p0"] = progress or 0.0
             st.update(stage=stage, progress=progress, detail=detail or "")
+            if text:
+                piece = " ".join(str(text).split())
+                if piece:
+                    live = st.get("live") or ""
+                    st["live"] = f"{live} {piece}".strip() if live else piece
             eta = None
             if stage == "transcribing" and progress:
                 elapsed = now - st.get("_stage_started", now)
@@ -166,7 +171,7 @@ class JobManager:
                     break
                 with self._lock:
                     self._state.update(current=i, stage="audio", progress=None,
-                                       detail="", eta_sec=None)
+                                       detail="", eta_sec=None, live="")
                     self._state["files"][i]["status"] = "running"
 
                 def _log(msg, _i=i, _name=src.name):

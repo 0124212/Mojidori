@@ -208,7 +208,7 @@ def open_window(url: str, busy: Callable[[], bool], icon: Path = None) -> None:
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     window = webview.create_window(
         APP_NAME, url, width=WINDOW_SIZE[0], height=WINDOW_SIZE[1], min_size=MIN_SIZE,
-        background_color="#111215" if dark else "#f5f5f2", text_select=True)
+        background_color="#202020" if dark else "#f5f5f2", text_select=True)
 
     def on_closing():
         # Read by the window toolkit right after this handler returns.

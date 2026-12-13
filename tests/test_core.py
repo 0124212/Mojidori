@@ -137,6 +137,51 @@ def test_unreadable_file_gives_a_plain_reason(tmp_path):
         core.load_audio(path)
 
 
+def _memo(*pieces):
+    memo = pieces[0]
+    for piece in pieces[1:]:
+        memo += piece
+    return memo
+
+
+def _tone(dbfs, ms, hz=220):
+    from pydub.generators import Sine
+    return Sine(hz).to_audio_segment(duration=ms, volume=dbfs)
+
+
+def test_quiet_memo_is_boosted_without_a_spike_pulling_it_back(tmp_path):
+    from pydub import AudioSegment
+    voice = _tone(-45, 4000)
+    silence = AudioSegment.silent(duration=2000, frame_rate=voice.frame_rate)
+    path = tmp_path / "memo.wav"
+    _memo(silence, voice, _tone(-3, 500), voice, silence).export(path, format="wav")
+    out, _before, _after = core.clean_and_normalize(path, tmp_path)
+    assert out is not None and out.exists()
+    enhanced = core.load_audio(out)
+    level = core._speech_level(enhanced)
+    assert level == pytest.approx(-16, abs=3), f"voice landed at {level:.1f} dBFS"
+    assert enhanced.max_dBFS <= -0.5
+
+
+def test_gain_cap_still_keeps_a_very_quiet_memo(tmp_path):
+    # Peak about -44 dBFS, so the voice itself sits near -47 and the +30 dB
+    # safety cap is what stops the boost. It must still come back louder.
+    path = tmp_path / "whisper.wav"
+    _tone(-44, 2000).export(path, format="wav")
+    out, _before, _after = core.clean_and_normalize(path, tmp_path)
+    assert out is not None and out.exists()
+    level = core._speech_level(core.load_audio(out))
+    assert level > -25, f"voice landed at {level:.1f} dBFS"
+
+
+def test_silent_file_is_refused(tmp_path):
+    from pydub import AudioSegment
+    path = tmp_path / "silent.wav"
+    AudioSegment.silent(duration=2000).export(path, format="wav")
+    with pytest.raises(RuntimeError):
+        core.clean_and_normalize(path, tmp_path)
+
+
 @pytest.mark.skipif(not core.find_ffmpeg(), reason="needs FFmpeg")
 def test_failed_transcription_leaves_no_output_folder(tmp_path):
     src = tmp_path / "notes.mp3"

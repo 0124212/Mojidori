@@ -97,7 +97,8 @@
       <div class="bar tall" id="jobBarWrap" role="progressbar" aria-valuemin="0" aria-valuemax="100">
         <div id="jobBar" class="bar-fill"></div>
       </div>
-      <p class="job-status"><span id="jobStage" aria-live="polite"></span><span id="jobEta"></span></p>
+      <p class="job-status"><span id="jobStage" aria-live="polite"></span><span class="job-meta"><span id="jobPercent"></span><span id="jobEta"></span></span></p>
+      <div id="liveText" class="live" hidden tabindex="0" aria-label="Words transcribed so far"></div>
     </div>
 
     <div id="jobDone" hidden>

@@ -14,9 +14,10 @@ frontend can render a terminal-style console:
   [STEP n/m] step headers      [OK] success        [WARN] warning
   [ERR] error                  [AUDIO] audio stage [API] api stage
 
-Status protocol: status_cb(stage, progress, detail) reports where a file is,
-for progress bars. stage is one of audio / download / loading / transcribing /
-saving; progress is 0..1 or None when it can't be measured.
+Status protocol: status_cb(stage, progress, detail, text) reports where a file
+is, for progress bars. stage is one of audio / download / loading /
+transcribing / saving; progress is 0..1 or None when it can't be measured.
+text, when set, is the next phrase of the transcript.
 """
 
 import importlib.util
@@ -506,20 +507,75 @@ def analyze_audio(path: Path, audio=None) -> AudioReport:
     return rep
 
 
-def recommend_target(report: AudioReport) -> Tuple[float, str]:
-    """Pick a target RMS based on the analysis."""
-    if report.is_very_quiet:
+def target_for_level(dbfs: float) -> Tuple[float, str]:
+    """Where the voice should land, from how loud it is now."""
+    if dbfs < -40.0:
         return -16.0, "very quiet source — boosting harder for intelligibility"
-    if report.is_quiet:
+    if dbfs < -30.0:
         return -18.0, "quiet source — normalising to speech level"
-    if report.is_loud:
+    if dbfs > -12.0:
         return -14.0, "hot source — taming to leave headroom"
     return DEFAULT_TARGET_DBFS, "healthy level — standard speech target"
 
 
+def recommend_target(report: AudioReport) -> Tuple[float, str]:
+    """Pick a target RMS based on the analysis."""
+    return target_for_level(report.rms_dbfs)
+
+
+def _speech_level(audio) -> float:
+    """Loudness of the voice itself, in dBFS.
+
+    Short windows that are silence are left out, then the loudest tenth of
+    what remains (a cough, a door) is left out too, and the median of the rest
+    is the voice. A long pause does not make a memo look quieter, and one
+    shout does not make it look louder. When nothing rises out of the noise,
+    the whole-file average is used.
+    """
+    import numpy as np
+
+    view = audio if audio.sample_width == 2 else audio.set_sample_width(2)
+    samples = np.frombuffer(view.raw_data, dtype=np.int16).astype(np.float64)
+    if view.channels > 1:
+        samples = samples.reshape(-1, view.channels).mean(axis=1)
+    window = max(1, int(view.frame_rate * 0.25))
+    count = samples.size // window
+    if count == 0:
+        return float(audio.dBFS)
+    frames = samples[:count * window].reshape(count, window)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = 20.0 * np.log10(np.maximum(rms, 1e-9) / float(view.max_possible_amplitude))
+    active = np.sort(db[db >= SILENCE_DBFS])
+    if active.size == 0:
+        return float(audio.dBFS)
+    if active.size >= 10:
+        active = active[:max(1, int(round(active.size * 0.9)))]
+    return float(np.median(active))
+
+
+def _limit_peaks(audio, ceiling_db: float = -1.0):
+    """Hold only the samples louder than `ceiling_db`. Quiet samples stay put.
+
+    Returns (audio, limited). A global turn-down would give back the boost a
+    quiet memo just received, so a cough is flattened on its own.
+    """
+    import numpy as np
+
+    if audio.sample_width != 2:
+        audio = audio.set_sample_width(2)
+    samples = np.frombuffer(audio.raw_data, dtype=np.int16).astype(np.float64)
+    if samples.size == 0:
+        return audio, False
+    ceiling = float(audio.max_possible_amplitude) * (10 ** (ceiling_db / 20.0))
+    if float(np.max(np.abs(samples))) <= ceiling:
+        return audio, False
+    np.clip(samples, -ceiling, ceiling, out=samples)
+    return audio._spawn(samples.astype(np.int16).tobytes()), True
+
+
 # ---------------------------------------------------------------------------
 # Robust normalization pipeline
-#   clean (highpass → mono → 16 kHz) → 2-pass gain → soft limit → verify
+#   clean (highpass → mono → 16 kHz) → gain the voice → limit only the peaks
 # ---------------------------------------------------------------------------
 
 def clean_and_normalize(
@@ -550,12 +606,6 @@ def clean_and_normalize(
     if before.is_silent:
         raise RuntimeError("File is essentially silent — refusing to process.")
 
-    if target_dbfs is None:
-        target_dbfs, reason = recommend_target(before)
-        _log(f"[AUDIO] Auto target: {target_dbfs:.0f} dBFS ({reason})")
-    else:
-        _log(f"[AUDIO] Manual target: {target_dbfs:.0f} dBFS")
-
     # — Pass 0: cleanup (always safe, always applied to the working copy) —
     if highpass:
         _log(f"[AUDIO] High-pass @ {HIGHPASS_HZ}Hz (removes rumble/hum/DC offset)…")
@@ -567,30 +617,45 @@ def clean_and_normalize(
         _log(f"[AUDIO] Resampling to {WHISPER_RATE}Hz…")
         audio = audio.set_frame_rate(WHISPER_RATE)
 
-    # — Pass 1: coarse gain toward target —
-    gain_needed = target_dbfs - audio.dBFS
+    # — Pass 1: gain the voice, ignoring pauses and a single loud moment —
+    speech_db = _speech_level(audio)
+    if target_dbfs is None:
+        target_dbfs, reason = target_for_level(speech_db)
+        _log(f"[AUDIO] Voice at {speech_db:.0f} dBFS. "
+             f"Auto target: {target_dbfs:.0f} dBFS ({reason})")
+    else:
+        _log(f"[AUDIO] Voice at {speech_db:.0f} dBFS. Manual target: {target_dbfs:.0f} dBFS")
+
+    gain_needed = target_dbfs - speech_db
     if abs(gain_needed) > max_gain_db:
         capped = max_gain_db if gain_needed > 0 else -max_gain_db
-        _log(f"[WARN] Gain {gain_needed:+.1f}dB exceeds safe ±{max_gain_db:.0f}dB — capping at {capped:+.1f}dB")
+        _log(f"[WARN] Gain {gain_needed:+.1f} dB exceeds safe ±{max_gain_db:.0f} dB "
+             f"— capping at {capped:+.1f} dB")
         gain_needed = capped
-        target_dbfs = audio.dBFS + gain_needed
+        target_dbfs = speech_db + gain_needed
 
     if abs(gain_needed) < 0.5 and not highpass and before.channels == 1 \
             and before.sample_rate == WHISPER_RATE:
         _log("[OK] Audio already optimal — no processing needed")
         return None, before, None
 
-    _log(f"[AUDIO] Pass 1/2: applying {gain_needed:+.1f} dB gain…")
+    _log(f"[AUDIO] Pass 1/2: applying {gain_needed:+.1f} dB to the voice…")
+    if audio.sample_width != 2:
+        audio = audio.set_sample_width(2)
     audio = audio.apply_gain(gain_needed)
 
-    # — Soft limiter: pull peaks down to -1 dBFS ceiling instead of clipping —
-    peak_ratio = audio.max / audio.max_possible_amplitude if audio.max_possible_amplitude else 0
-    peak_db = 20 * math.log10(peak_ratio) if peak_ratio > 0 else float("-inf")
-    if peak_db > -1.0:
-        _log(f"[AUDIO] Pass 2/2: limiting peaks ({peak_db:.1f} → -1.0 dBFS ceiling)…")
-        audio = audio.apply_gain(-(peak_db + 1.0))
+    # — Pass 2: flatten only the samples that would clip —
+    audio, limited = _limit_peaks(audio)
+    if limited:
+        _log("[AUDIO] Pass 2/2: holding only the loudest moments at -1 dBFS. "
+             "The quiet parts stay boosted.")
     else:
-        _log("[AUDIO] Pass 2/2: peaks within ceiling — limiter idle")
+        _log("[AUDIO] Pass 2/2: nothing peaked — limiter idle")
+
+    landed = _speech_level(audio)
+    if abs(landed - target_dbfs) > 3.0:
+        _log(f"[WARN] Voice landed at {landed:.1f} dBFS, "
+             f"{abs(landed - target_dbfs):.1f} dB off the target. Transcribing it anyway.")
 
     # — Export + verify (never trust the math; measure the file) —
     out = output_folder / f"{input_file.stem}_enhanced.wav"
@@ -604,8 +669,6 @@ def clean_and_normalize(
     problems = []
     if after.is_clipped:
         problems.append("output still clips")
-    if abs(after.rms_dbfs - target_dbfs) > 3.0:
-        problems.append(f"missed target by {abs(after.rms_dbfs - target_dbfs):.1f}dB")
     if after.is_silent:
         problems.append("output is silent — pipeline fault")
     if problems:
@@ -952,9 +1015,9 @@ def transcribe_via_api(
         if progress_cb:
             progress_cb(msg)
 
-    def _status(stage, progress=None, detail=""):
+    def _status(stage, progress=None, detail="", text=None):
         if status_cb:
-            status_cb(stage, progress, detail)
+            status_cb(stage, progress, detail, text)
 
     if provider == "groq":
         try:
@@ -998,6 +1061,9 @@ def transcribe_via_api(
                     results.append(d)
                     offsets.append(off)
                     _log(f"[OK] Chunk {i}/{len(chunks)} done")
+                    _status("transcribing", i / len(chunks),
+                            f"part {i} of {len(chunks)}" if len(chunks) > 1 else "",
+                            (d.get("text") or "").strip() or None)
                     last_err = None
                     break
                 except Exception as e:
@@ -1217,9 +1283,9 @@ def transcribe_via_faster_whisper(
         if progress_cb:
             progress_cb(msg)
 
-    def _status(stage, progress=None, detail=""):
+    def _status(stage, progress=None, detail="", text=None):
         if status_cb:
-            status_cb(stage, progress, detail)
+            status_cb(stage, progress, detail, text)
 
     try:
         from faster_whisper import WhisperModel
@@ -1263,9 +1329,10 @@ def transcribe_via_faster_whisper(
             segs.append({"start": float(s.start), "end": float(s.end), "text": s.text,
                          "avg_logprob": float(s.avg_logprob),
                          "no_speech_prob": float(s.no_speech_prob)})
-            if total > 0:
-                _status("transcribing", min(1.0, float(s.end) / total),
-                        f"{format_timestamp(s.end)} of {format_timestamp(total)}")
+            detail = (f"{format_timestamp(s.end)} of {format_timestamp(total)}"
+                      if total > 0 else "")
+            progress = min(1.0, float(s.end) / total) if total > 0 else None
+            _status("transcribing", progress, detail, (s.text or "").strip() or None)
         _status("transcribing", 1.0)
         return {"text": " ".join(s["text"].strip() for s in segs),
                 "segments": segs,
@@ -1422,9 +1489,9 @@ def _transcribe_file(
         if progress_cb:
             progress_cb(msg)
 
-    def _status(stage, progress=None, detail=""):
+    def _status(stage, progress=None, detail="", text=None):
         if status_cb:
-            status_cb(stage, progress, detail)
+            status_cb(stage, progress, detail, text)
 
     _log(f"[STEP 1/4] Input: {input_file.name} ({input_file.stat().st_size/1024/1024:.1f} MB)")
 

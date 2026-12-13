@@ -649,7 +649,18 @@ function renderJob() {
     $("#jobStage").textContent = label + (job.detail && !job.cancelling ? ` · ${job.detail}` : "…");
     const waiting = job.files.some(f => f.status === "queued");
     const eta = job.cancelling ? "" : fmtEta(job.eta_sec);
-    $("#jobEta").textContent = eta && waiting ? `${eta} for this file` : eta;
+    const etaText = eta ? (waiting ? `${eta} for this file` : eta) : "";
+    $("#jobPercent").textContent = unknown ? "" : percent + "%";
+    $("#jobEta").textContent = etaText ? ((unknown ? "" : "· ") + etaText) : "";
+
+    const live = $("#liveText");
+    const words = (job.live || "").trim();
+    live.hidden = !words;
+    if (words && live.textContent !== words) {
+      const follow = live.scrollHeight - live.scrollTop - live.clientHeight < 48;
+      live.textContent = words;
+      if (follow) live.scrollTop = live.scrollHeight;
+    }
     $("#stopBtn").disabled = job.cancelling;
     $("#stopBtn").textContent = job.cancelling ? "Stopping…" : "Stop";
     document.title = (unknown ? "Working…" : `${percent}%`) + " · Mojidori";

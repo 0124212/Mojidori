@@ -76,6 +76,15 @@ def test_log_can_be_read_incrementally(jobs, queue_file):
     assert again["log"] == [] and again["log_next"] == first["log_next"]
 
 
+def test_live_words_accumulate_as_phrases_arrive(jobs, queue_file):
+    jobs.start([queue_file("slow.wav")], {})
+    assert _wait_until(lambda: jobs.snapshot()["live"] == "Hello there, world.")
+    jobs._set_status("transcribing", 0.8, "00:00:08 of 00:00:10", "Ask what you can do.")
+    assert jobs.snapshot()["live"] == "Hello there, world. Ask what you can do."
+    jobs.cancel()
+    jobs.wait(5)
+
+
 def test_snapshot_hides_internal_fields(jobs, queue_file):
     jobs.start([queue_file("a.wav")], {})
     jobs.wait(5)

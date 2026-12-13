@@ -25,7 +25,7 @@ def fake_transcribe(src, processed_dir, progress_cb=None, status_cb=None, cancel
     """Stands in for the speech engine: writes a real transcript file, fast."""
     if "broken" in src.name:
         raise RuntimeError(f"Could not read {src.name}: it has no audio track.")
-    status_cb("transcribing", 0.5, "00:00:05 of 00:00:10")
+    status_cb("transcribing", 0.5, "00:00:05 of 00:00:10", "Hello there, world.")
     if "slow" in src.name:
         cancel.wait(10)
     core._check_cancel(cancel)
