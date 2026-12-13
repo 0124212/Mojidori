@@ -8,18 +8,33 @@ Works on **Windows, macOS and Linux**.
 
 ### Download (no Python, no setup)
 
-1. Open [**Releases**](https://github.com/0124212/Mojidori/releases/latest) and download the file for your computer:
-   - Windows: `Mojidori-win64.zip`
-   - macOS (Apple Silicon): `Mojidori-macos-arm64.zip`
-   - Linux: `Mojidori-linux-x86_64.tar.gz`
-2. Unpack it anywhere.
-3. Open the `Mojidori` folder and double-click **`Mojidori`** (`Mojidori.exe` on Windows).
+| Your computer | Download | Then |
+|---------------|----------|------|
+| **Windows 10 or 11** | [**Mojidori-Setup.exe**](https://github.com/0124212/Mojidori/releases/latest/download/Mojidori-Setup.exe) | Double-click it. Mojidori installs, appears in the Start menu and on the desktop, and opens. |
+| **Mac with Apple Silicon** (M1 or newer) | [Mojidori-macos-arm64.dmg](https://github.com/0124212/Mojidori/releases/latest/download/Mojidori-macos-arm64.dmg) | Open it and drag Mojidori onto Applications. |
+| **Mac with an Intel processor** | [Mojidori-macos-x64.dmg](https://github.com/0124212/Mojidori/releases/latest/download/Mojidori-macos-x64.dmg) | Same. |
+| **Linux** (x86-64) | [Mojidori-linux-x86_64.tar.gz](https://github.com/0124212/Mojidori/releases/latest/download/Mojidori-linux-x86_64.tar.gz) | Unpack it and run `Mojidori/Mojidori`. |
 
-Your browser opens with the app. Keep the small console window open while you use it; close it to quit.
+Mojidori opens in its own window. Close the window to quit.
 
 The download includes the speech engine and FFmpeg. The first transcription fetches a speech model once (about 500 MB for the default quality); after that it works offline.
 
-> **macOS:** the app is not signed with an Apple developer certificate, so macOS will refuse to open it the first time. Either run it from source (below), or clear the download flag once in Terminal: `xattr -dr com.apple.quarantine /path/to/Mojidori`.
+**The first time you open it**, the operating system will warn you, because the builds are not signed with a paid developer certificate:
+
+- **Windows** shows "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **macOS** says the app cannot be verified. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. (Or run `xattr -dr com.apple.quarantine /Applications/Mojidori.app` in Terminal once.)
+
+Good to know:
+
+- **Windows needs no administrator rights.** The program goes into your own account. Running a newer `Mojidori-Setup.exe` updates it in place. Remove it under *Settings → Apps → Installed apps*; your recordings and transcripts stay.
+- **Prefer not to install?** [Mojidori-win64-portable.zip](https://github.com/0124212/Mojidori/releases/latest/download/Mojidori-win64-portable.zip) is the same program in a folder. Unpack it anywhere, a USB stick included, and run `Mojidori.exe`. It keeps everything inside that folder.
+- **The window** uses the web view that comes with the system (WebView2 on Windows, which Windows 11 includes). If there is none, Mojidori opens in your web browser instead and works the same. The Linux download always opens in the browser.
+
+### Using an NVIDIA graphics card
+
+Transcription is several times faster on an NVIDIA card, and the larger, more accurate models become practical. If your computer has one, Mojidori offers to set it up: press **Set up graphics card** and it downloads NVIDIA's maths library once (about 570 MB). There is nothing else to install; an up-to-date NVIDIA driver is all it needs.
+
+If the card cannot be used after all (an old driver, not enough memory for the chosen model), Mojidori says why, finishes the transcription on the processor, and keeps working. Settings shows whether the card is in use and can remove the download again.
 
 ### Run from source
 
@@ -37,16 +52,21 @@ The first run creates a private environment in `.venv/` and installs the package
 
 ```bash
 python start.py --port 9000   # use another port (a free one is picked if 8080 is taken)
-python start.py --no-browser  # don't open the browser
+python start.py --browser     # open in the web browser instead of a window
+python start.py --no-browser  # open nothing; just serve the app
 python start.py --classic     # also install the classic Whisper engine (PyTorch, several GB)
 ```
+
+The downloaded app takes the same options (`Mojidori.exe --browser`).
 
 ## Using it
 
 1. **Drop files** anywhere on the page, or click to choose them.
 2. Pick the **language** (or leave it on Auto-detect) and a **quality**: Fast, Balanced or Best.
-3. Press **Transcribe**. A progress bar shows what is happening and how long is left. You can close the tab; the work continues and the page picks up where it was.
+3. Press **Transcribe**. The bar fills and the percent sits beside it, and the words show up as they are recognized. You can close the window; the work continues and the page picks up where it was.
 4. Open a transcript to **read** it, **copy** it (optionally with a study prompt in front, ready to paste into an AI), or **download** it as text or subtitles.
+
+A quiet recording, such as a voice memo from across the room, is turned up before it is transcribed. Pauses and one loud moment do not cancel that boost. It is on by default under **Settings → Audio clean-up**.
 
 Everything else lives behind **Settings**: the engine, a specific model, timestamps, audio clean-up, watch mode and your folders.
 
@@ -60,7 +80,7 @@ Mojidori picks the model to match your computer, so every level finishes in reas
 | Balanced | `small` (500 MB) | `large-v3-turbo` (1.6 GB) |
 | Best | `large-v3-turbo` (1.6 GB) | `large-v3` (3 GB) |
 
-You can pin any model in Settings. An NVIDIA card is used only when the CUDA 12 and cuDNN 9 libraries are installed; otherwise Mojidori runs on the processor.
+You can pin any model in Settings. The right-hand column applies once the graphics card is set up (see above) and has enough memory for the model; otherwise Mojidori picks from the left.
 
 On the processor, Mojidori computes in 32-bit floats because that gave the same result on every run in testing. 8-bit mode is about 1.5× faster and uses half the memory, but was not repeatable on the test machine; to try it, start Mojidori with the environment variable `MOJIDORI_CPU_COMPUTE=int8`.
 
@@ -87,7 +107,7 @@ Classic Whisper is not installed by default because it needs PyTorch. Add it wit
 
 ## Where things are saved
 
-Next to the app (or in `~/Mojidori` if that folder is read-only). Settings has buttons that open each folder.
+In the **`Mojidori` folder in your home folder** (`C:\Users\you\Mojidori` on Windows). The portable zip, the Linux download and a copy run from source keep it next to the program instead. Settings has buttons that open each folder.
 
 ```
 queue/         files waiting to be transcribed (you can also copy files here by hand)
@@ -104,6 +124,8 @@ settings.json  your choices
 
 Set the `MOJIDORI_HOME` environment variable to keep all of this somewhere else.
 
+What the app downloads for itself (speech models, the graphics card library) and its log file, `mojidori.log`, are kept apart from your files: in `%LOCALAPPDATA%\Mojidori` on Windows, `~/Library/Application Support/Mojidori` on macOS, `~/.local/share/mojidori` on Linux, or in `support/` inside a portable folder. Uninstalling on Windows removes this folder and leaves your recordings and transcripts alone.
+
 ## Study prompts
 
 The `prompt_*.md` files turn a transcript into study material. Pick one next to **Copy** and paste the result into the AI of your choice.
@@ -119,14 +141,19 @@ MP3, MP4, WAV, M4A, FLAC, OGG, Opus, WebM, AVI, MOV, MKV, AAC, WMA, MPEG, AIFF, 
 ## For developers
 
 ```
-start.py               launcher: sets up .venv, then starts the web UI
+start.py               launcher: sets up .venv, then starts the app
 app.py                 Flask server and JSON API
+desktop.py             the app's own window, single-instance check, log file
 core.py                transcription engine (importable)
+gpu.py                 NVIDIA graphics card detection and set-up
 jobs.py                the background transcription job
-paths.py               where data and bundled files live
+paths.py               where data, downloads and bundled files live
 templates/, static/    the web UI (plain HTML, CSS and JavaScript; no build step)
-tests/                 pytest suite, plus smoke_app.py for end-to-end checks
+tests/                 pytest suite, plus end-to-end checks used by CI:
+                       smoke_app.py, window_check.py, gpu_download_check.py
 mojidori.spec          PyInstaller recipe for the downloadable app
+packaging/             Windows installer script, icons, release notes
+VERSION                the version number, shown in Settings
 transcribe_lecture.py  command-line mode (legacy, needs the classic engine)
 transcribe_gui.py      tkinter GUI (legacy)
 ```
@@ -141,11 +168,19 @@ python -m pytest tests
 Build the downloadable app for your own platform:
 
 ```bash
-pip install -r requirements.txt pyinstaller
-pyinstaller mojidori.spec --noconfirm    # result: dist/Mojidori/
+pip install -r requirements.txt -r requirements-desktop.txt pyinstaller
+pyinstaller mojidori.spec --noconfirm    # result: dist/Mojidori/ (dist/Mojidori.app on macOS)
 ```
 
-Pushing a tag such as `v0.3.0` makes GitHub Actions build, test and publish the app for all three platforms.
+On Windows, [Inno Setup](https://jrsoftware.org/isinfo.php) turns that folder into the installer:
+
+```
+iscc /DAppVersion=0.3.0 packaging\windows\mojidori.iss    # result: dist\Mojidori-Setup.exe
+```
+
+A file named `portable.txt` next to the program makes it keep its data there, which is all that separates the portable zip from the installed app.
+
+GitHub Actions does all of this on every pull request, then installs the result, opens its window, transcribes a recording with it and uninstalls it. To publish, set `VERSION` and push the matching tag (`v0.3.0`); the builds are attached to a new release.
 
 The legacy command-line mode is still there: `python start.py --cli`.
 

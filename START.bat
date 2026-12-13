@@ -1,6 +1,6 @@
 @echo off
 REM =====================================================================
-REM  Mojidori — double-click to run. Opens the web UI in your browser.
+REM  Mojidori — double-click to run from source. Opens the app window.
 REM  First run installs what's missing automatically. Just wait.
 REM =====================================================================
 cd /d "%~dp0"
