@@ -1,5 +1,9 @@
 import io
 import json
+import threading
+import time
+
+import pytest
 
 import app as app_module
 import core
@@ -132,7 +136,9 @@ def test_busy_job_blocks_a_second_start_and_deletes(client, jobs, queue_file):
     assert client.post("/api/transcribe", json={}).status_code == 409
     assert client.delete("/api/queue/slow.wav").status_code == 409
     assert client.post("/api/queue/clear").status_code == 409
-    assert client.get("/api/health").get_json() == {"app": "mojidori", "running": True}
+    health = client.get("/api/health").get_json()
+    assert health["app"] == "mojidori" and health["running"] is True
+    assert health["data_dir"] == str(paths.DATA_DIR) and health["window"] is False
     assert client.post("/api/cancel").get_json() == {"cancelling": True}
     jobs.wait(5)
     assert client.get("/api/status").get_json()["files"][0]["status"] == "cancelled"
@@ -192,4 +198,128 @@ def test_port_falls_back_when_taken():
         s.listen(1)
         taken = s.getsockname()[1]
         assert app_module.pick_port("127.0.0.1", taken) != taken
-        assert app_module._is_mojidori("127.0.0.1", taken) is False
+        assert app_module._running_copy(f"http://127.0.0.1:{taken}") is False
+
+
+@pytest.fixture
+def live_server():
+    """The real app answering on a real port, as a second launch would find it."""
+    from werkzeug.serving import make_server
+    server = make_server("127.0.0.1", 0, app_module.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def _answering(health):
+    """A stand-in server whose /api/health says `health`."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(health).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_second_launch_finds_the_running_copy(client, live_server, tmp_path):
+    assert app_module._running_copy(live_server) is True
+    for health, same in [
+        ({"app": "mojidori", "data_dir": str(tmp_path)}, False),  # keeps its data elsewhere
+        ({"app": "mojidori"}, True),                              # a version before data_dir
+        ({"app": "something else"}, False),
+        (["not", "a", "dict"], False),
+    ]:
+        server = _answering(health)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            assert app_module._running_copy(url) is same, health
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_second_launch_brings_the_window_forward(client, live_server, monkeypatch):
+    opened, focused = [], []
+    monkeypatch.setattr(app_module.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app_module.desktop, "focus", lambda: focused.append(1) or True)
+    app_module._bring_forward(live_server)
+    assert focused == [1] and opened == []
+    # No window to focus (the copy runs in a browser): open a tab instead.
+    monkeypatch.setattr(app_module.desktop, "focus", lambda: False)
+    app_module._bring_forward(live_server)
+    assert opened == [live_server]
+
+
+def test_serve_hands_over_instead_of_starting_twice(client, live_server, monkeypatch, capsys):
+    brought = []
+    monkeypatch.setattr(app_module, "_bring_forward", brought.append)
+    port = int(live_server.rsplit(":", 1)[1])
+    app_module.serve("127.0.0.1", port, ui="window")  # returns instead of blocking
+    assert brought == [live_server]
+    assert "already running" in capsys.readouterr().out
+
+
+def test_serve_without_a_window_falls_back_to_the_browser(client, monkeypatch, capsys):
+    opened = []
+
+    def no_window(url, busy, icon=None):
+        raise app_module.desktop.WindowUnavailable("there is no display")
+
+    monkeypatch.setattr(app_module.desktop, "open_window", no_window)
+    monkeypatch.setattr(app_module.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app_module, "_wait_until_quit", lambda leave_when_idle: time.sleep(0.6))
+    monkeypatch.setattr(app_module.desktop.Instance, "running_url", lambda self: None)
+    port = app_module.pick_port("127.0.0.1", 18080)
+    app_module.serve("127.0.0.1", port, ui="window")
+    assert opened == [f"http://127.0.0.1:{port}"]
+    assert "instead of a window (there is no display)" in capsys.readouterr().out
+    assert not app_module.desktop.Instance().path.exists(), "the running note is cleared on exit"
+
+
+def test_idle_exit_only_when_asked(monkeypatch):
+    monkeypatch.setattr(app_module, "_last_request", time.time() - app_module.IDLE_EXIT_SEC - 5)
+    monkeypatch.setattr(app_module.time, "sleep", lambda s: None)
+    app_module._wait_until_quit(leave_when_idle=True)  # returns: nobody is there
+
+    ticks = []
+
+    def sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) > 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    app_module._wait_until_quit(leave_when_idle=False)  # only Ctrl+C ends it
+    assert len(ticks) == 4
+
+
+def test_focus_is_refused_from_other_computers(client):
+    assert client.post("/api/focus").get_json() == {"focused": False}
+    assert client.post("/api/focus", environ_base={"REMOTE_ADDR": "192.168.1.9"}).status_code == 403
+
+
+def test_gpu_endpoints_without_a_card(client, monkeypatch):
+    monkeypatch.setattr(app_module.gpu, "device_count", lambda: 0)
+    info = client.get("/api/gpu").get_json()
+    assert info["present"] is False and info["ready"] is False and info["state"] == "idle"
+    assert client.get("/api/system").get_json()["gpu"]["present"] is False
+    assert client.post("/api/gpu/install").status_code == 400
+    assert client.post("/api/gpu/cancel").status_code == 200
+
+
+def test_gpu_hint_can_be_dismissed(client):
+    assert client.get("/api/settings").get_json()["gpu_hint"] is True
+    assert client.post("/api/settings", json={"gpu_hint": False}).get_json()["gpu_hint"] is False
+    assert client.post("/api/settings", json={"gpu_hint": "no"}).get_json()["gpu_hint"] is False

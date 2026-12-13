@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -21,14 +22,16 @@ from urllib.parse import urlparse
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import core
+import desktop
+import gpu
 from core import (
     AUDIO_VIDEO_EXTENSIONS, LANGUAGES, MODEL_SIZES_GB, PROVIDERS, QUALITIES,
     get_audio_files, resolve_api_key, test_api_key,
 )
 from jobs import JobManager
 from paths import (
-    ARCHIVE_DIR, DATA_DIR, ENV_FILE, PROCESSED_DIR, QUEUE_DIR, RESOURCE_DIR,
-    SETTINGS_FILE, ensure_dirs, safe_child,
+    APP_VERSION, ARCHIVE_DIR, DATA_DIR, ENV_FILE, FROZEN, PROCESSED_DIR, QUEUE_DIR,
+    RESOURCE_DIR, SETTINGS_FILE, ensure_dirs, safe_child,
 )
 
 app = Flask(__name__,
@@ -52,6 +55,11 @@ VIEWABLE = {".txt", ".srt", ".vtt", ".md"}
 DOWNLOADABLE = VIEWABLE | {".json"}
 # Windows refuses to delete a file that another program has open.
 IN_USE = "Could not delete {name}. Close any program that has it open and try again."
+# With no window and no console there is nothing to close, so the app leaves
+# on its own once no page has asked it anything for this long.
+IDLE_EXIT_SEC = 30 * 60
+_last_request = time.time()
+_page_loads = 0
 
 
 def _ping_when_done(done: int, failed: int, total: int, cancelled: bool) -> None:
@@ -69,6 +77,8 @@ jobs = JobManager(PROCESSED_DIR, ARCHIVE_DIR, on_finish=_ping_when_done)
 
 @app.before_request
 def _guard():
+    global _last_request
+    _last_request = time.time()
     if app.config["LOCAL_ONLY"]:
         if urlparse(f"//{request.host}").hostname not in LOOPBACK_HOSTS:
             abort(403)
@@ -93,6 +103,7 @@ def _default_settings() -> dict:
         "target_dbfs": None,
         "watch": False,
         "prompt": "none",
+        "gpu_hint": True,
     }
 
 
@@ -109,7 +120,7 @@ def _clean_settings(raw: dict, base: dict) -> dict:
         out["language"] = raw["language"]
     if raw.get("prompt") in PROMPTS or raw.get("prompt") == "none":
         out["prompt"] = raw["prompt"]
-    for key in ("timestamps", "segments", "normalize", "highpass", "watch"):
+    for key in ("timestamps", "segments", "normalize", "highpass", "watch", "gpu_hint"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
     if "target_dbfs" in raw:
@@ -186,12 +197,24 @@ def _providers_info() -> dict:
 
 @app.route("/")
 def index():
+    global _page_loads
+    _page_loads += 1
     return render_template("index.html")
 
 
 @app.route("/api/health")
 def api_health():
-    return jsonify(app="mojidori", running=jobs.running)
+    return jsonify(app="mojidori", running=jobs.running, version=APP_VERSION,
+                   data_dir=str(DATA_DIR), window=desktop.window_open(),
+                   page_loads=_page_loads)
+
+
+@app.route("/api/focus", methods=["POST"])
+def api_focus():
+    """A second launch asks the copy that is already running to come forward."""
+    if not _is_local_request():
+        return jsonify(error="not allowed"), 403
+    return jsonify(focused=desktop.focus())
 
 
 @app.route("/api/system")
@@ -203,6 +226,8 @@ def api_system():
         "prompts": _prompt_choices(),
         "settings": load_settings(),
         "ffmpeg": bool(core.find_ffmpeg()),
+        "version": APP_VERSION,
+        "gpu": gpu.status(),
         "data_dir": str(DATA_DIR),
         "processed_dir": str(PROCESSED_DIR),
         "openai_usd_per_min": OPENAI_USD_PER_MIN,
@@ -518,15 +543,72 @@ def api_key_test():
     return jsonify(ok=ok, message=message)
 
 
+# ── graphics card ───────────────────────────────────────────────────────
+
+@app.route("/api/gpu")
+def api_gpu():
+    return jsonify(gpu.status())
+
+
+@app.route("/api/gpu/install", methods=["POST"])
+def api_gpu_install():
+    """Fetch the NVIDIA library the built-in engine needs to use the card."""
+    if not gpu.package():
+        return jsonify(error="There is no graphics card download for this kind of computer."), 400
+    if gpu.device_count() < 1:
+        return jsonify(error="No NVIDIA graphics card was found on this computer."), 400
+    gpu.installer.start()
+    return jsonify(gpu.status())
+
+
+@app.route("/api/gpu/retry", methods=["POST"])
+def api_gpu_retry():
+    """Give a card that failed during a transcription another chance."""
+    gpu.forget()
+    return jsonify(gpu.status())
+
+
+@app.route("/api/gpu/cancel", methods=["POST"])
+def api_gpu_cancel():
+    gpu.installer.cancel()
+    return jsonify(gpu.status())
+
+
+@app.route("/api/gpu/remove", methods=["POST"])
+def api_gpu_remove():
+    if jobs.running:
+        return jsonify(error="A transcription is running. Stop it first."), 409
+    if not gpu.installer.remove():
+        return jsonify(error="The download is still running. Cancel it first."), 409
+    return jsonify(gpu.status())
+
+
 # ── server ──────────────────────────────────────────────────────────────
 
-def _is_mojidori(host: str, port: int) -> bool:
-    """Is a copy of this app already answering on host:port?"""
+def _running_copy(url: str) -> bool:
+    """Is a copy of this app, using the same data folder, answering at `url`?"""
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=1.5) as r:
-            return json.loads(r.read().decode("utf-8")).get("app") == "mojidori"
+        with urllib.request.urlopen(f"{url}/api/health", timeout=1.5) as r:
+            health = json.loads(r.read().decode("utf-8"))
     except Exception:
         return False
+    if not isinstance(health, dict) or health.get("app") != "mojidori":
+        return False
+    theirs = health.get("data_dir")
+    return theirs is None or Path(theirs) == DATA_DIR
+
+
+def _bring_forward(url: str) -> None:
+    """Show the copy that is already running: its window, else a browser tab."""
+    try:
+        ask = urllib.request.Request(f"{url}/api/focus", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(ask, timeout=5) as r:
+            if json.loads(r.read().decode("utf-8")).get("focused"):
+                return
+    except Exception:
+        pass
+    webbrowser.open(url)
 
 
 def _port_free(host: str, port: int) -> bool:
@@ -553,43 +635,92 @@ def pick_port(host: str, wanted: int) -> int:
         return s.getsockname()[1]
 
 
-def serve(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) -> None:
-    """Run the web UI until interrupted. If Mojidori is already running on
-    this port, just bring it up in the browser instead of starting twice."""
+def _wait_until_quit(leave_when_idle: bool) -> None:
+    """Block until Ctrl+C, or (with nothing to close) until nobody is using the app."""
+    try:
+        while True:
+            time.sleep(1)
+            if leave_when_idle and not jobs.running and not gpu.installer.busy \
+                    and time.time() - _last_request > IDLE_EXIT_SEC:
+                print("  Nobody has used Mojidori for a while; closing.")
+                return
+    except KeyboardInterrupt:
+        print("\n  Bye.")
+
+
+def serve(host: str = "127.0.0.1", port: int = 8080, ui: str = "window") -> None:
+    """Run the app until the user quits.
+
+    ui="window"   the app in its own window; closing it quits. Falls back to
+                  the browser on a computer with no web view.
+    ui="browser"  a tab in the default browser; Ctrl+C in the console quits.
+    ui="none"     just the server.
+
+    If Mojidori is already running with the same data folder, that copy is
+    brought to the front instead of starting a second one."""
     from werkzeug.serving import make_server
 
     browser_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    if _is_mojidori(browser_host, port):
-        url = f"http://{browser_host}:{port}"
-        print(f"  Mojidori is already running at {url}")
-        if open_browser:
-            webbrowser.open(url)
-        return
+    instance = desktop.Instance()
+    for url in dict.fromkeys(filter(None, [instance.running_url(),
+                                           f"http://{browser_host}:{port}"])):
+        if _running_copy(url):
+            print(f"  Mojidori is already running at {url}")
+            if ui != "none":
+                _bring_forward(url)
+            return
 
     chosen = pick_port(host, port)
     if chosen != port:
         print(f"  Port {port} is in use by another program — using {chosen} instead.")
     app.config["LOCAL_ONLY"] = host in LOOPBACK_HOSTS
-    # Looking for a GPU can take seconds (it may import PyTorch); do it now
-    # rather than on the first page load.
+    gpu.tidy()
+    # Looking for a GPU can take seconds; do it now rather than on the first
+    # page load.
     threading.Thread(target=_providers_info, daemon=True).start()
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     server = make_server(host, chosen, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True, name="web-server").start()
 
     url = f"http://{browser_host}:{chosen}"
+    instance.claim(url)
     print(f"  Mojidori is running at {url}")
     print(f"  Transcripts are saved in {PROCESSED_DIR}")
     print()
-    print("  Keep this window open while you use the app. Close it to quit.")
-    print()
-    if open_browser:
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n  Bye.")
+        if ui == "window":
+            try:
+                desktop.open_window(url, busy=lambda: jobs.running,
+                                    icon=RESOURCE_DIR / "static" / "icon.png")
+                return
+            except desktop.WindowUnavailable as e:
+                print(f"  Opening in the web browser instead of a window ({e}).")
+                ui = "browser"
+        if ui == "browser":
+            threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+        console = desktop.has_console() and sys.stdout.isatty()
+        if console:
+            print("  Keep this window open while you use the app. Close it to quit.")
+            print()
+        _wait_until_quit(leave_when_idle=FROZEN and ui == "browser" and not console)
     finally:
+        instance.release()
+        gpu.installer.cancel()
+        if jobs.running:
+            # Give the job a moment to stop and tidy up its half-written files.
+            jobs.cancel()
+            jobs.wait(8)
+        server.shutdown()
         server.server_close()
+        if jobs.running:
+            # The engine is deep in a calculation it cannot be called back
+            # from; leave without waiting for it.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
+            os._exit(0)
 
 
 def main():
@@ -600,7 +731,7 @@ def main():
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     print("\n  Mojidori\n  ────────────────────────────────")
-    serve(args.host, args.port, open_browser=not args.no_browser)
+    serve(args.host, args.port, ui="none" if args.no_browser else "browser")
 
 
 if __name__ == "__main__":

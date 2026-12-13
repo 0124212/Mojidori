@@ -8,14 +8,16 @@ installs the packages there, so nothing touches your system Python. Every
 later run starts straight away.
 
 Usage:
-    python start.py              # Launch web UI
+    python start.py              # Open the app in its own window
+    python start.py --browser    # Use the web browser instead of a window
+    python start.py --no-browser # Just run it; open http://127.0.0.1:8080 yourself
     python start.py --port 9000  # Custom port
-    python start.py --no-browser # Don't auto-open the browser
     python start.py --classic    # Also install the classic Whisper engine (PyTorch, large)
     python start.py --cli        # Launch CLI mode (legacy)
 """
 
 import argparse
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -27,6 +29,7 @@ FROZEN = bool(getattr(sys, "frozen", False))
 VENV_DIR = BASE_DIR / ".venv"
 REQUIREMENTS = BASE_DIR / "requirements.txt"
 CLASSIC_REQUIREMENTS = BASE_DIR / "requirements-classic.txt"
+DESKTOP_REQUIREMENTS = BASE_DIR / "requirements-desktop.txt"
 BOOTSTRAPPED = "MOJIDORI_BOOTSTRAPPED"
 
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
@@ -123,14 +126,34 @@ def pick_python() -> str:
     return sys.executable
 
 
-def install(python: str, requirement_files) -> bool:
+def install(python: str, requirement_files, quiet: bool = False) -> bool:
     cmd = [python, "-m", "pip", "install", "--disable-pip-version-check"]
+    if quiet:
+        cmd.append("--quiet")
     for req in requirement_files:
         cmd += ["-r", str(req)]
     try:
-        return subprocess.run(cmd).returncode == 0
+        return subprocess.run(cmd, capture_output=quiet).returncode == 0
     except OSError:
         return False
+
+
+def install_window_support(python: str) -> None:
+    """The app's own window is a nicety: try once, and carry on in the
+    browser if this Python cannot have it. Windows and macOS only; on Linux
+    it needs system packages (see the README)."""
+    if sys.platform not in ("win32", "darwin") or not DESKTOP_REQUIREMENTS.exists():
+        return
+    tried = BASE_DIR / ".window-support-tried"
+    if tried.exists() or not missing_modules(python, ["webview"]):
+        return
+    print("  Adding the app window (first run only)…")
+    if not install(python, [DESKTOP_REQUIREMENTS], quiet=True):
+        print("  The app window could not be added; Mojidori will open in your browser.")
+    try:
+        tried.write_text("", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def ensure_deps(want_classic: bool) -> str:
@@ -139,6 +162,7 @@ def ensure_deps(want_classic: bool) -> str:
     python = pick_python()
     missing = missing_modules(python, modules)
     if not missing:
+        install_window_support(python)
         return python
 
     files = [REQUIREMENTS]
@@ -164,6 +188,7 @@ def ensure_deps(want_classic: bool) -> str:
         print(f"      {python} -m pip install " + " ".join(f"-r {f.name}" for f in files))
         sys.exit(1)
     print("  ✓ Packages installed")
+    install_window_support(python)
     return python
 
 
@@ -176,7 +201,7 @@ def rerun_in(python: str) -> int:
         return 0
 
 
-def launch_web(host: str, port: int, no_browser: bool):
+def launch_app(host: str, port: int, ui: str):
     import core
     from app import serve
 
@@ -184,7 +209,9 @@ def launch_web(host: str, port: int, no_browser: bool):
         print("  ⚠ FFmpeg could not be found, so only WAV files will work.")
         print("    Fix: pip install imageio-ffmpeg   (or install FFmpeg)")
         print()
-    serve(host, port, open_browser=not no_browser)
+    if ui == "window" and not FROZEN and importlib.util.find_spec("webview") is None:
+        ui = "browser"
+    serve(host, port, ui=ui)
 
 
 def launch_cli(python: str):
@@ -208,7 +235,10 @@ def main():
     parser.add_argument("--host", default="127.0.0.1",
                         help="Address to listen on (default: this computer only)")
     parser.add_argument("--port", type=int, default=8080, help="Web UI port (default: 8080)")
-    parser.add_argument("--no-browser", action="store_true", help="Don't auto-open browser")
+    parser.add_argument("--browser", action="store_true",
+                        help="Open in the web browser instead of the app's own window")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Open nothing; just run the app and print its address")
     parser.add_argument("--classic", action="store_true",
                         help="Also install the classic Whisper engine (PyTorch, a large download)")
     args = parser.parse_args()
@@ -232,7 +262,34 @@ def main():
     if args.cli:
         launch_cli(python)
     else:
-        launch_web(args.host, args.port, args.no_browser)
+        ui = "none" if args.no_browser else "browser" if args.browser else "window"
+        if args.host not in ("127.0.0.1", "localhost") and not args.browser:
+            ui = "none"  # serving other devices: there may be nobody at this screen
+        launch_app(args.host, args.port, ui)
+
+
+def run() -> None:
+    """main(), with a message box instead of silence when the windowed app
+    (which has no console) cannot start."""
+    console = True
+    try:
+        import desktop
+        console = desktop.setup_output()
+        main()
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except BaseException as e:
+        import traceback
+        traceback.print_exc()
+        if console:
+            sys.exit(1)
+        try:
+            from paths import LOG_FILE
+            desktop.alert(f"Mojidori could not start.\n\n{type(e).__name__}: {e}\n\n"
+                          f"The details are in {LOG_FILE}")
+        except Exception:
+            pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":
@@ -241,4 +298,4 @@ if __name__ == "__main__":
         freeze_support()  # no-op unless frozen on Windows
     except ImportError:
         pass
-    main()
+    run()

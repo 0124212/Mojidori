@@ -1,0 +1,4 @@
+# Optional: lets Mojidori open in its own window instead of a browser tab.
+# `python start.py` tries to install this on Windows and macOS. On Linux,
+# pywebview also needs GTK or Qt WebKit; see the README.
+pywebview>=5.3

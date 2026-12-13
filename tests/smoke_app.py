@@ -67,7 +67,9 @@ def main() -> int:
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     home = tempfile.mkdtemp(prefix="mojidori-smoke-")
-    env = dict(os.environ, MOJIDORI_HOME=home, PYTHONIOENCODING="utf-8")
+    support = tempfile.mkdtemp(prefix="mojidori-smoke-support-")
+    env = dict(os.environ, MOJIDORI_HOME=home, MOJIDORI_SUPPORT=support,
+               PYTHONIOENCODING="utf-8")
     proc = subprocess.Popen(args.command + ["--no-browser", "--port", str(port)], env=env)
     try:
         deadline = time.time() + args.timeout
@@ -116,6 +118,12 @@ def main() -> int:
         assert {f"{stem}_transcript.txt", f"{stem}.srt", f"{stem}.vtt"} <= names, names
         print("\nSmoke test passed.")
         return 0
+    except BaseException:
+        # The windowed build has no console; what it printed is in its log.
+        log = Path(support) / "mojidori.log"
+        if log.is_file():
+            print(f"\n--- {log} ---\n{log.read_text(encoding='utf-8', errors='replace')}")
+        raise
     finally:
         proc.terminate()
         try:
