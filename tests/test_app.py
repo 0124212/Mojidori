@@ -72,6 +72,15 @@ def test_model_falls_back_to_auto_when_engine_changes(client):
     assert changed["model"] == "auto"
 
 
+def test_theme_choices(client):
+    assert client.get("/api/settings").get_json()["theme"] == "system"
+    assert 'data-theme="system"' in client.get("/").get_data(as_text=True)
+    saved = client.post("/api/settings", json={"theme": "black"}).get_json()
+    assert saved["theme"] == "black"
+    assert 'data-theme="black"' in client.get("/").get_data(as_text=True)
+    assert client.post("/api/settings", json={"theme": "sepia"}).get_json()["theme"] == "black"
+
+
 def test_corrupt_settings_file_is_ignored(client):
     paths.SETTINGS_FILE.write_text("{not json")
     assert client.get("/api/settings").get_json()["quality"] == "balanced"
@@ -274,7 +283,7 @@ def test_serve_hands_over_instead_of_starting_twice(client, live_server, monkeyp
 def test_serve_without_a_window_falls_back_to_the_browser(client, monkeypatch, capsys):
     opened = []
 
-    def no_window(url, busy, icon=None):
+    def no_window(url, busy, icon=None, theme="system"):
         raise app_module.desktop.WindowUnavailable("there is no display")
 
     monkeypatch.setattr(app_module.desktop, "open_window", no_window)

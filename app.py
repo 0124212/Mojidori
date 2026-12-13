@@ -105,6 +105,7 @@ def _default_settings() -> dict:
         "watch": False,
         "prompt": "none",
         "gpu_hint": True,
+        "theme": "system",
     }
 
 
@@ -124,6 +125,8 @@ def _clean_settings(raw: dict, base: dict) -> dict:
     for key in ("timestamps", "segments", "normalize", "highpass", "watch", "gpu_hint"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
+    if raw.get("theme") in ("system", "light", "dark", "black"):
+        out["theme"] = raw["theme"]
     if "target_dbfs" in raw:
         value = raw["target_dbfs"]
         if value is None:
@@ -200,7 +203,7 @@ def _providers_info() -> dict:
 def index():
     global _page_loads
     _page_loads += 1
-    return render_template("index.html")
+    return render_template("index.html", theme=load_settings()["theme"])
 
 
 @app.route("/api/health")
@@ -704,7 +707,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, ui: str = "window") -> None
         if ui == "window":
             try:
                 desktop.open_window(url, busy=lambda: jobs.running,
-                                    icon=RESOURCE_DIR / "static" / "icon.png")
+                                    icon=RESOURCE_DIR / "static" / "icon.png",
+                                    theme=load_settings()["theme"])
                 return
             except desktop.WindowUnavailable as e:
                 print(f"  Opening in the web browser instead of a window ({e}).")

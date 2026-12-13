@@ -188,7 +188,23 @@ def _dark_title_bar(window) -> None:
         pass
 
 
-def open_window(url: str, busy: Callable[[], bool], icon: Path = None) -> None:
+def window_background(theme: str = "system"):
+    """Color behind the page, and whether the title bar should be dark.
+
+    `system` follows the computer. Light, dark and black are the Appearance
+    choices; black is pure black for an OLED screen."""
+    if theme == "light":
+        return "#f5f5f2", False
+    if theme == "dark":
+        return "#202020", True
+    if theme == "black":
+        return "#000000", True
+    dark = system_is_dark()
+    return ("#202020" if dark else "#f5f5f2"), dark
+
+
+def open_window(url: str, busy: Callable[[], bool], icon: Path = None,
+                theme: str = "system") -> None:
     """Show the app in its own window and return when the user closes it.
 
     `busy()` says whether a transcription is running; if it is, closing the
@@ -203,12 +219,12 @@ def open_window(url: str, busy: Callable[[], bool], icon: Path = None) -> None:
     if not os.environ.get("PYWEBVIEW_LOG"):
         # It logs a traceback for every toolkit it tries; ours is the summary.
         logging.getLogger("pywebview").setLevel(logging.CRITICAL)
-    dark = system_is_dark()
+    background, dark = window_background(theme)
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     window = webview.create_window(
         APP_NAME, url, width=WINDOW_SIZE[0], height=WINDOW_SIZE[1], min_size=MIN_SIZE,
-        background_color="#202020" if dark else "#f5f5f2", text_select=True)
+        background_color=background, text_select=True)
 
     def on_closing():
         # Read by the window toolkit right after this handler returns.

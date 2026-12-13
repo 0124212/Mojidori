@@ -68,7 +68,7 @@ The downloaded app takes the same options (`Mojidori.exe --browser`).
 
 A quiet recording, such as a voice memo from across the room, is turned up before it is transcribed. Pauses and one loud moment do not cancel that boost. It is on by default under **Settings → Audio clean-up**.
 
-Everything else lives behind **Settings**: the engine, a specific model, timestamps, audio clean-up, watch mode and your folders.
+Everything else lives behind **Settings**: the engine, a specific model, timestamps, audio clean-up, watch mode, your folders, and appearance. Appearance can follow the computer, or stay on Light, Dark, or Black. Black is pure black, for OLED screens.
 
 ### Quality levels
 

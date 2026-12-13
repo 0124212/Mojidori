@@ -32,13 +32,19 @@
   --err: #bb3327;
   --err-soft: #fbe9e7;
   --logo-ink: #ffffff;
+  --console-bg: #0f1115;
+  --console-ink: #c5cad3;
   --shadow: 0 1px 2px rgba(20, 22, 28, .05), 0 8px 24px rgba(20, 22, 28, .06);
   --radius: 12px;
   --font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light dark;
 }
 
+:root[data-theme="light"] { color-scheme: light; }
+
+/* Dark follows the computer unless Appearance says otherwise. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]):not([data-theme="black"]) {
     --bg: #202020;
     --surface: #2d2d2d;
     --sunken: #262626;
@@ -57,8 +63,62 @@
     --err: #ff8a7d;
     --err-soft: #3a201c;
     --logo-ink: #ffffff;
+    --console-bg: #0f1115;
+    --console-ink: #c5cad3;
     --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .4);
+    color-scheme: dark;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #202020;
+  --surface: #2d2d2d;
+  --sunken: #262626;
+  --ink: #f3f3f3;
+  --muted: #b4b4b4;
+  --line: #3f3f3f;
+  --line-strong: #525252;
+  --accent: #2f5bea;
+  --accent-hover: #2449c4;
+  --accent-ink: #ffffff;
+  --accent-soft: #243056;
+  --ok: #5fcf95;
+  --ok-soft: #163224;
+  --warn: #e2b25c;
+  --warn-soft: #3a2e14;
+  --err: #ff8a7d;
+  --err-soft: #3a201c;
+  --logo-ink: #ffffff;
+  --console-bg: #0f1115;
+  --console-ink: #c5cad3;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}
+
+/* Pure black so an OLED screen can turn those pixels off. */
+:root[data-theme="black"] {
+  --bg: #000000;
+  --surface: #000000;
+  --sunken: #141414;
+  --ink: #f2f2f2;
+  --muted: #a3a3a3;
+  --line: #262626;
+  --line-strong: #3a3a3a;
+  --accent: #2f5bea;
+  --accent-hover: #2449c4;
+  --accent-ink: #ffffff;
+  --accent-soft: #121a33;
+  --ok: #5fcf95;
+  --ok-soft: #062216;
+  --warn: #e2b25c;
+  --warn-soft: #241c0c;
+  --err: #ff8a7d;
+  --err-soft: #2a1210;
+  --logo-ink: #ffffff;
+  --console-bg: #000000;
+  --console-ink: #d0d0d0;
+  --shadow: none;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -192,6 +252,7 @@ select, input[type="password"], input[type="text"], input[type="search"] {
 }
 input[type="search"] { width: 180px; min-height: 30px; padding: 4px 10px; font-size: 13px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; min-height: 38px; }
+.seg.four { grid-template-columns: repeat(4, 1fr); }
 .seg button { border: 0; background: var(--surface); cursor: pointer; padding: 6px 8px; font-weight: 500; border-left: 1px solid var(--line-strong); }
 .seg button:first-child { border-left: 0; }
 .seg button:hover { background: var(--sunken); }
@@ -211,7 +272,7 @@ input[type="search"] { width: 180px; min-height: 30px; padding: 4px 10px; font-s
 .log summary:hover { color: var(--ink); }
 #console {
   margin: 10px 0 6px; padding: 12px 14px; max-height: 280px; overflow: auto;
-  background: #0f1115; color: #c5cad3; border-radius: 8px;
+  background: var(--console-bg); color: var(--console-ink); border: 1px solid var(--line); border-radius: 8px;
   font: 400 12px/1.6 var(--font); white-space: pre-wrap; word-break: break-word;
 }
 #console .t-step { color: #6aa8ff; font-weight: 700; }

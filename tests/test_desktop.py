@@ -50,6 +50,17 @@ def test_output_goes_to_the_log_when_there_is_no_console(monkeypatch):
     assert "文字取り" in text and "oops" in text
 
 
+def test_window_background_follows_the_theme(monkeypatch):
+    monkeypatch.setattr(desktop, "system_is_dark", lambda: False)
+    assert desktop.window_background("system") == ("#f5f5f2", False)
+    assert desktop.window_background("light") == ("#f5f5f2", False)
+    assert desktop.window_background("dark") == ("#202020", True)
+    assert desktop.window_background("black") == ("#000000", True)
+    monkeypatch.setattr(desktop, "system_is_dark", lambda: True)
+    assert desktop.window_background("system") == ("#202020", True)
+    assert desktop.window_background("light") == ("#f5f5f2", False)
+
+
 def test_console_is_left_alone():
     before = (sys.stdout, sys.stderr)
     assert desktop.setup_output() is True

@@ -154,6 +154,11 @@ function toast(message, kind) {
 let pendingSettings = {};
 let saveTimer = null;
 
+function applyTheme(theme) {
+  const value = ["system", "light", "dark", "black"].includes(theme) ? theme : "system";
+  document.documentElement.dataset.theme = value;
+}
+
 function setSettings(changes) {
   Object.assign(state.settings, changes);
   if ("provider" in changes && !("model" in changes)) state.settings.model = "auto";
@@ -164,6 +169,7 @@ function setSettings(changes) {
   renderQueue();
   renderFooter();
   renderGpu();
+  if ("theme" in changes) applyTheme(state.settings.theme);
 }
 
 async function flushSettings() {
@@ -206,6 +212,11 @@ async function migrateLegacySettings() {
 
 function renderSettings() {
   const s = state.settings, sys = state.system;
+  applyTheme(s.theme);
+
+  for (const button of $("#theme").children) {
+    button.setAttribute("aria-checked", String(button.dataset.theme === (s.theme || "system")));
+  }
 
   // Engines
   const engines = $("#engines");
@@ -948,6 +959,10 @@ function wire() {
   });
 
   $("#language").addEventListener("change", e => setSettings({ language: e.target.value }));
+  $("#theme").addEventListener("click", e => {
+    const button = e.target.closest("[data-theme]");
+    if (button) setSettings({ theme: button.dataset.theme });
+  });
   $("#quality").addEventListener("click", e => {
     const button = e.target.closest("[data-quality]");
     if (button) setSettings({ quality: button.dataset.quality, model: "auto" });

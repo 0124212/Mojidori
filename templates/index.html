@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{ theme }}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -191,6 +191,17 @@
     </button>
   </div>
   <div class="sheet-body">
+
+    <section class="group">
+      <h3>Appearance</h3>
+      <div id="theme" class="seg four" role="radiogroup" aria-label="Appearance">
+        <button type="button" role="radio" data-theme="system">System</button>
+        <button type="button" role="radio" data-theme="light">Light</button>
+        <button type="button" role="radio" data-theme="dark">Dark</button>
+        <button type="button" role="radio" data-theme="black">Black</button>
+      </div>
+      <p class="hint">Black is pure black, for OLED screens. System follows this computer.</p>
+    </section>
 
     <section class="group">
       <h3>Where to transcribe</h3>
