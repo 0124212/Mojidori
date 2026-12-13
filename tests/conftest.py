@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 # Must be set before `paths` is imported: every test run gets its own data folder.
 os.environ["MOJIDORI_HOME"] = tempfile.mkdtemp(prefix="mojidori-tests-")
+os.environ["MOJIDORI_SUPPORT"] = tempfile.mkdtemp(prefix="mojidori-tests-support-")
 for var in ("GROQ_API_KEY", "OPENAI_API_KEY", "NTFY_TOPIC"):
     os.environ.pop(var, None)
 
