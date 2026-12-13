@@ -209,8 +209,8 @@ def launch_app(host: str, port: int, ui: str):
         print("  ⚠ FFmpeg could not be found, so only WAV files will work.")
         print("    Fix: pip install imageio-ffmpeg   (or install FFmpeg)")
         print()
-    if ui == "window" and not FROZEN and importlib.util.find_spec("webview") is None:
-        ui = "browser"
+    if ui == "window" and importlib.util.find_spec("webview") is None:
+        ui = "browser"  # no window support in this copy; not worth a remark
     serve(host, port, ui=ui)
 
 

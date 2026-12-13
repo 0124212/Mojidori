@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -635,8 +636,20 @@ def pick_port(host: str, wanted: int) -> int:
         return s.getsockname()[1]
 
 
+def _quit_on_sigterm() -> None:
+    """Being told to stop (logout, `kill`) is a normal way to quit: tidy up."""
+    def handler(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, handler)
+    except (ValueError, OSError, AttributeError):  # not the main thread, or no such signal
+        pass
+
+
 def _wait_until_quit(leave_when_idle: bool) -> None:
     """Block until Ctrl+C, or (with nothing to close) until nobody is using the app."""
+    _quit_on_sigterm()
     try:
         while True:
             time.sleep(1)
