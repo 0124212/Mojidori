@@ -1,0 +1,238 @@
+name: Build
+
+# Every pull request and push to main: run the tests, build the app for
+# Windows, macOS and Linux, then use each build the way a person would:
+# install it, open its window, transcribe a real recording, uninstall it.
+# Push a tag like v0.3.2 (matching the VERSION file) and the same builds are
+# attached to a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Test
+        run: python -m pytest tests -q
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            exe: dist/Mojidori/Mojidori.exe
+          - os: macos-latest
+            name: macos-arm64
+            exe: dist/Mojidori.app/Contents/MacOS/Mojidori
+          - os: macos-15-intel
+            name: macos-x64
+            exe: dist/Mojidori.app/Contents/MacOS/Mojidori
+            experimental: true
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: dist/Mojidori/Mojidori
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental == true }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pillow
+          # The Linux build opens in the browser; the others get a window.
+          if [ "$RUNNER_OS" != "Linux" ]; then pip install -r requirements-desktop.txt; fi
+          # Current onnxruntime wheels dropped Intel Macs. The last build that
+          # still ships one is 1.23.x, which is enough for the speech engine.
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$(uname -m)" = "x86_64" ]; then
+            pip install 'onnxruntime>=1.20,<1.24'
+          fi
+      - name: Build
+        run: pyinstaller mojidori.spec --noconfirm
+
+      - name: Transcribe a recording with the built app
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o jfk.flac https://github.com/openai/whisper/raw/main/tests/jfk.flac
+          python tests/smoke_app.py --audio jfk.flac --expect country -- "${{ matrix.exe }}"
+
+      # ── Windows: installer and portable zip ──────────────────────────
+      - name: Build the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress -y
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          $version = (Get-Content VERSION).Trim()
+          iscc /Qp "/DAppVersion=$version" packaging\windows\mojidori.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Copy-Item dist\Mojidori-Setup.exe .
+          "{0:N0} MB" -f ((Get-Item Mojidori-Setup.exe).Length / 1MB)
+
+      - name: Install it, use it, uninstall it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Start-Process .\Mojidori-Setup.exe -Wait -PassThru -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=install.log'
+          if ($setup.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "Setup exited with $($setup.ExitCode)" }
+
+          $app = "$env:LOCALAPPDATA\Programs\Mojidori"
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Mojidori.lnk"
+          $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mojidori.lnk'
+          foreach ($path in "$app\Mojidori.exe", $menu, $desktop) {
+            if (-not (Test-Path $path)) { throw "Setup did not create $path" }
+          }
+
+          # Dark mode, as on most desks: the window must follow it.
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' AppsUseLightTheme 0
+
+          python tests/window_check.py --data-dir "$HOME\Mojidori" --screenshot window-windows.png -- "$app\Mojidori.exe"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:LOCALAPPDATA\Mojidori\mojidori.log" -ErrorAction SilentlyContinue; throw "window check failed" }
+          python tests/smoke_app.py --audio jfk.flac --expect country -- "$app\Mojidori.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the installed app could not transcribe" }
+
+          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          foreach ($i in 1..60) {
+            if (-not (Test-Path $app) -and -not (Test-Path "$env:LOCALAPPDATA\Mojidori")) { break }
+            Start-Sleep 1
+          }
+          foreach ($path in $app, $menu, $desktop, "$env:LOCALAPPDATA\Mojidori") {
+            if (Test-Path $path) { throw "Uninstalling left $path behind" }
+          }
+          if (-not (Test-Path "$HOME\Mojidori")) { throw "Uninstalling removed the user's transcripts folder" }
+          "Installed, used and uninstalled cleanly."
+
+      - name: Portable zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory dist\portable | Out-Null
+          Copy-Item dist\Mojidori dist\portable\Mojidori -Recurse
+          Set-Content dist\portable\Mojidori\portable.txt 'Because this file is here, Mojidori keeps its recordings, transcripts, settings and downloads in this folder.'
+          Compress-Archive -Path dist\portable\Mojidori -DestinationPath Mojidori-win64-portable.zip
+          python tests/window_check.py --headless --data-dir dist\portable\Mojidori -- dist\portable\Mojidori\Mojidori.exe
+          if ($LASTEXITCODE -ne 0) { throw "the portable copy did not keep its data beside it" }
+
+      # ── macOS: an app in a disk image ────────────────────────────────
+      - name: Open the app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python tests/window_check.py --data-dir "$HOME/Mojidori" --screenshot window-${{ matrix.name }}.png \
+            -- "${{ matrix.exe }}" \
+            || { cat "$HOME/Library/Application Support/Mojidori/mojidori.log" || true; exit 1; }
+
+      - name: Disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --deep --sign - dist/Mojidori.app
+          codesign --verify --deep --strict dist/Mojidori.app
+          mkdir dmg
+          ditto dist/Mojidori.app dmg/Mojidori.app
+          ln -s /Applications dmg/Applications
+          for attempt in 1 2 3; do
+            hdiutil create -volname Mojidori -srcfolder dmg -ov -format UDZO \
+              "Mojidori-${{ matrix.name }}.dmg" && break
+            sleep 5
+          done
+          test -f "Mojidori-${{ matrix.name }}.dmg"
+
+      # ── Linux: a folder in a tarball ─────────────────────────────────
+      - name: Tarball (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo 'Because this file is here, Mojidori keeps its recordings, transcripts, settings and downloads in this folder.' > dist/Mojidori/portable.txt
+          tar -czf Mojidori-linux-x86_64.tar.gz -C dist Mojidori
+          python tests/window_check.py --headless --data-dir dist/Mojidori -- dist/Mojidori/Mojidori
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mojidori-${{ matrix.name }}
+          path: |
+            Mojidori-Setup.exe
+            Mojidori-win64-portable.zip
+            Mojidori-macos-*.dmg
+            Mojidori-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.name }}
+          path: window-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The graphics card set-up downloads NVIDIA's cuBLAS on the user's machine.
+  # No runner has an NVIDIA card, but the download, its checksum, unpacking
+  # and loading the libraries can all be checked without one.
+  gpu-library:
+    name: graphics card download (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/gpu_download_check.py
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build, gpu-library]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the VERSION file
+        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: Mojidori-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          fail_on_unmatched_files: true
+          make_latest: true
+          generate_release_notes: true
+          body_path: packaging/RELEASE_NOTES.md

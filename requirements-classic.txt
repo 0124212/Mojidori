@@ -1,0 +1,12 @@
+# Optional: the original OpenAI Whisper engine (PyTorch, several GB).
+# Needed only for the "classic Whisper" engine in the web UI and for the
+# legacy scripts (transcribe_lecture.py, transcribe_gui.py).
+#
+#   pip install -r requirements.txt -r requirements-classic.txt
+#
+# `python start.py --cli` installs this for you.
+
+openai-whisper>=20231117
+torch>=2.0.0
+torchaudio>=2.0.0
+ffmpeg-python>=0.2.0
