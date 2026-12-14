@@ -2,7 +2,7 @@
 ;
 ; Build the app first (pyinstaller mojidori.spec --noconfirm), then:
 ;
-;     iscc /DAppVersion=0.3.1 packaging\windows\mojidori.iss
+;     iscc /DAppVersion=0.3.2 packaging\windows\mojidori.iss
 ;
 ; which writes dist\Mojidori-Setup.exe.
 ;

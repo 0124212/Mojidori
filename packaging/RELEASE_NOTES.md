@@ -18,3 +18,5 @@ Have an NVIDIA graphics card? Mojidori offers to set it up on first start (one d
 While a file is transcribing, the bar shows the percent and the words appear as they are recognized. A quiet voice memo is turned up automatically; a pause or a single loud moment does not undo that.
 
 Settings → Appearance can follow this computer, or stay on Light, Dark, or Black. Black is pure black, for OLED screens. Light and Dark are unchanged, and they share the same blue accent.
+
+The date on a transcript is the date stored in the recording. When the file has none, Mojidori uses the file's own date, so a class transcribed later still shows the day it was recorded.

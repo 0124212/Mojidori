@@ -3,7 +3,7 @@ name: Build
 # Every pull request and push to main: run the tests, build the app for
 # Windows, macOS and Linux, then use each build the way a person would:
 # install it, open its window, transcribe a real recording, uninstall it.
-# Push a tag like v0.3.1 (matching the VERSION file) and the same builds are
+# Push a tag like v0.3.2 (matching the VERSION file) and the same builds are
 # attached to a GitHub Release.
 on:
   push:
