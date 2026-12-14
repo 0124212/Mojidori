@@ -36,7 +36,7 @@ import warnings
 import zipfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, Tuple, List, Callable, Dict, Any
 
 import gpu
@@ -346,36 +346,138 @@ def load_audio(path: Path):
 
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)")
-_duration_cache: Dict[Tuple[str, int, int], Optional[float]] = {}
+_META_LINE = re.compile(r"^\s{2,}(\S(?:.*?\S)?)\s*:\s*(\S.*?)\s*$")
+# A phone or recorder stores when the class happened inside the file. Prefer
+# the tag that keeps the device's own clock; the others are usually UTC.
+_DATE_RANK = {
+    "com.apple.quicktime.creationdate": 0,
+    "creation_time": 1,
+    "date": 2,
+    "tdrc": 2,
+    "originaldate": 2,
+    "icrd": 3,
+}
+_media_cache: Dict[Tuple[str, int, int], Tuple[Optional[float], Optional[float]]] = {}
 
 
-def probe_duration(path: Path) -> Optional[float]:
-    """Length of a media file in seconds, read from its header. None if unknown."""
-    path = Path(path)
+def _parse_recorded(text: str) -> Optional[datetime]:
+    """A media date tag as a local time, or None when it is not a real date."""
+    raw = (text or "").strip().strip('"')
+    if not raw or re.fullmatch(r"\d{4}", raw):
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    normalized = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", normalized)
+    if "T" not in normalized and " " in normalized:
+        normalized = normalized.replace(" ", "T", 1)
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    parsed = parsed.replace(microsecond=0)
+    if parsed.year < 1990 or parsed > datetime.now() + timedelta(days=1):
+        return None
+    return parsed
+
+
+def _times_from_header(text: str) -> Tuple[Optional[float], Optional[datetime]]:
+    """Duration and recording time printed by `ffmpeg -i`."""
+    duration = None
+    found = _DURATION_RE.search(text or "")
+    if found:
+        duration = (int(found.group(1)) * 3600 + int(found.group(2)) * 60
+                    + float(found.group(3)))
+    best_rank = len(_DATE_RANK)
+    recorded = None
+    for line in (text or "").splitlines():
+        hit = _META_LINE.match(line)
+        if not hit:
+            continue
+        rank = _DATE_RANK.get(hit.group(1).strip().lower())
+        if rank is None or rank >= best_rank:
+            continue
+        parsed = _parse_recorded(hit.group(2))
+        if parsed is None:
+            continue
+        best_rank = rank
+        recorded = parsed
+        if best_rank == 0:
+            break
+    return duration, recorded
+
+
+def _ffmpeg_header(path: Path) -> str:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return ""
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path)],
+            capture_output=True, text=True, errors="replace", timeout=20,
+            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    return result.stderr or ""
+
+
+def _file_recorded(path: Path) -> Optional[datetime]:
+    """The file's own date when the recording stored none.
+
+    A copy onto this computer often keeps the original modified time and
+    stamps today as the created time, so the earlier of the two is the one
+    that still says when the class happened.
+    """
     try:
         st = path.stat()
     except OSError:
         return None
+    stamps = [st.st_mtime] if st.st_mtime > 0 else []
+    birth = getattr(st, "st_birthtime", None)
+    if isinstance(birth, (int, float)) and birth > 0:
+        stamps.append(birth)
+    if not stamps:
+        return None
+    try:
+        return datetime.fromtimestamp(min(stamps)).replace(microsecond=0)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def probe_media(path: Path) -> Tuple[Optional[float], Optional[float]]:
+    """Length in seconds, and when the recording was made, as a unix time.
+
+    The recording time comes from the date stored in the file. When the file
+    has no such date, it comes from the file's own created or modified time.
+    """
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return None, None
     key = (str(path), st.st_size, st.st_mtime_ns)
-    if key in _duration_cache:
-        return _duration_cache[key]
-    seconds = None
-    ffmpeg = find_ffmpeg()
-    if ffmpeg:
-        try:
-            r = subprocess.run(
-                [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path)],
-                capture_output=True, text=True, errors="replace", timeout=20,
-                stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
-            m = _DURATION_RE.search(r.stderr or "")
-            if m:
-                seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-        except (subprocess.SubprocessError, OSError):
-            seconds = None
-    if len(_duration_cache) > 500:
-        _duration_cache.clear()
-    _duration_cache[key] = seconds
-    return seconds
+    if key in _media_cache:
+        return _media_cache[key]
+    duration, tagged = _times_from_header(_ffmpeg_header(path))
+    recorded = tagged or _file_recorded(path)
+    if len(_media_cache) > 500:
+        _media_cache.clear()
+    found = (duration, recorded.timestamp() if recorded else None)
+    _media_cache[key] = found
+    return found
+
+
+def probe_duration(path: Path) -> Optional[float]:
+    """Length of a media file in seconds, read from its header. None if unknown."""
+    return probe_media(path)[0]
+
+
+def recording_datetime(path: Path) -> datetime:
+    """When this recording was made, from its metadata, then from the file date."""
+    _, stamp = probe_media(path)
+    if stamp:
+        return datetime.fromtimestamp(stamp).replace(microsecond=0)
+    return datetime.now().replace(microsecond=0)
 
 
 def format_timestamp(seconds: float) -> str:
@@ -794,7 +896,8 @@ def _build_paragraphs(result, include_timestamps: bool, include_segments: bool =
 
 
 def format_transcript(result, include_timestamps=True, include_segments=True,
-                      title: str = "Lecture", meta: dict = None) -> str:
+                      title: str = "Lecture", meta: dict = None,
+                      recorded: datetime = None) -> str:
     paras = _build_paragraphs(result, include_timestamps, include_segments)
     body = "\n\n".join(paras)
 
@@ -811,7 +914,7 @@ def format_transcript(result, include_timestamps=True, include_segments=True,
         bar,
         title.upper(),
         bar,
-        f"Date: {datetime.now().strftime('%Y-%m-%d %H:%M')}  ·  "
+        f"Date: {(recorded or datetime.now()).strftime('%Y-%m-%d %H:%M')}  ·  "
         f"Language: {lang}  ·  Duration: {dur_min:.1f} min",
         f"Words: ~{words:,}  ·  ~{read_min} min read  ·  Paragraphs: {len(paras)}"
         + (f"  ·  Engine: {engine}" if engine else "")
@@ -911,6 +1014,17 @@ def read_transcript_meta(path: Path) -> Dict[str, str]:
     if len(bars) < 3:
         return {}
     return _parse_header_fields(head[bars[1] + 1:bars[2]])
+
+
+def recorded_epoch(meta: Dict[str, str], fallback: float) -> float:
+    """Unix time of the Date line in a transcript header, else `fallback`."""
+    text = (meta.get("date") or "").strip()
+    for fmt, size in (("%Y-%m-%d %H:%M", 16), ("%Y-%m-%d", 10)):
+        try:
+            return datetime.strptime(text[:size], fmt).timestamp()
+        except ValueError:
+            continue
+    return fallback
 
 
 def friendly_error(error: BaseException) -> str:
@@ -1494,6 +1608,8 @@ def _transcribe_file(
             status_cb(stage, progress, detail, text)
 
     _log(f"[STEP 1/4] Input: {input_file.name} ({input_file.stat().st_size/1024/1024:.1f} MB)")
+    recorded = recording_datetime(input_file)
+    _log(f"[AUDIO] Recorded {recorded.strftime('%Y-%m-%d %H:%M')}")
 
     # — audio pipeline —
     _status("audio")
@@ -1583,7 +1699,8 @@ def _transcribe_file(
     engine = (f"{provider} {model_name}" if provider in ("local", "fast")
               else f"{provider}/{model_name}")
     formatted = format_transcript(wp_result, include_timestamps, include_segments,
-                                  title=base_name, meta={"engine": engine})
+                                  title=base_name, meta={"engine": engine},
+                                  recorded=recorded)
     transcript_path = lecture_dir / f"{base_name}_transcript.txt"
     json_path = lecture_dir / f"{base_name}_transcript_raw.json"
     srt_path = lecture_dir / f"{base_name}.srt"

@@ -1,4 +1,6 @@
+import os
 import wave
+from datetime import datetime
 
 import pytest
 
@@ -44,6 +46,45 @@ def test_parse_transcript_accepts_foreign_text():
     parsed = core.parse_transcript("just some notes\n\nsecond line")
     assert parsed["parsed"] is False
     assert parsed["paragraphs"] == [{"t": None, "text": "just some notes\n\nsecond line"}]
+
+
+_FFMPEG_HEADER = """\
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'class.m4a':
+  Metadata:
+    major_brand     : M4A
+    creation_time   : 2026-01-08T23:30:00.000000Z
+    com.apple.quicktime.creationdate: 2026-01-08T15:30:00-0800
+  Duration: 00:44:12.00, start: 0.000000, bitrate: 64 kb/s
+"""
+
+
+def test_recording_date_prefers_the_date_stored_in_the_file():
+    duration, recorded = core._times_from_header(_FFMPEG_HEADER)
+    assert duration == pytest.approx(44 * 60 + 12)
+    # The device clock wins over the UTC tag.
+    expected = datetime.fromisoformat("2026-01-08T15:30:00-08:00").astimezone().replace(tzinfo=None)
+    assert recorded == expected.replace(microsecond=0)
+
+
+def test_recording_date_ignores_a_future_tag_and_uses_the_file_date(tmp_path, monkeypatch):
+    path = tmp_path / "class.wav"
+    path.write_bytes(b"not audio")
+    when = datetime(2026, 1, 8, 15, 30)
+    os.utime(path, (when.timestamp(), when.timestamp()))
+    monkeypatch.setattr(core, "_ffmpeg_header", lambda _path: (
+        "  Metadata:\n    creation_time   : 2099-01-01T00:00:00.000000Z\n"
+        "  Duration: 00:00:02.00, start: 0.000000, bitrate: 1 kb/s\n"))
+    assert core.probe_duration(path) == pytest.approx(2.0)
+    assert core.recording_datetime(path) == when
+
+
+def test_transcript_date_is_the_recording_not_today(tmp_path):
+    recorded = datetime(2026, 1, 8, 15, 30)
+    text = core.format_transcript(_result(), title="Chem", recorded=recorded)
+    path = tmp_path / "chem_transcript.txt"
+    path.write_text(text, encoding="utf-8")
+    assert core.read_transcript_meta(path)["date"] == "2026-01-08 15:30"
+    assert core.recorded_epoch({"date": "2026-01-08 15:30"}, 0) == recorded.timestamp()
 
 
 def test_read_transcript_meta(tmp_path):

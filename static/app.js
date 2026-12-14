@@ -448,7 +448,7 @@ function renderQueue() {
       h("div", { class: "row-title", title: f.name },
         f.name,
         f.done && h("span", { class: "tag warn", text: "transcribed before" })),
-      h("div", { class: "row-sub", text: [fmtClock(f.duration_sec), fmtSize(f.size)].filter(Boolean).join(" · ") })),
+      h("div", { class: "row-sub", text: [fmtDate(f.recorded), fmtClock(f.duration_sec), fmtSize(f.size)].filter(Boolean).join(" · ") })),
     h("div", { class: "row-actions" },
       h("button", {
         class: "btn icon small", type: "button", title: "Remove", "aria-label": `Remove ${f.name}`,
@@ -757,7 +757,7 @@ async function refreshLibrary() {
 }
 
 function transcriptSummary(t) {
-  return [fmtDate(t.modified), fmtLength(t.duration), t.words && `${t.words.replace("~", "")} words`, t.language]
+  return [fmtDate(t.recorded || t.modified), fmtLength(t.duration), t.words && `${t.words.replace("~", "")} words`, t.language]
     .filter(Boolean).join(" · ");
 }
 
@@ -843,7 +843,7 @@ async function openReader(name) {
   state.reader = t;
   $("#readerTitle").textContent = t.name;
   const m = t.meta || {};
-  $("#readerMeta").textContent = [fmtDate(t.modified), fmtLength(m.duration), m.words && `${m.words.replace("~", "")} words`,
+  $("#readerMeta").textContent = [fmtDate(t.recorded || t.modified), fmtLength(m.duration), m.words && `${m.words.replace("~", "")} words`,
     m.language, engineLabel(m.engine)].filter(Boolean).join(" · ");
 
   const body = $("#readerBody");

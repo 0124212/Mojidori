@@ -260,8 +260,9 @@ def api_queue():
     out = []
     for f in get_audio_files(QUEUE_DIR):
         done = (PROCESSED_DIR / f.stem / f"{f.stem}_transcript.txt").exists()
+        _duration, recorded = core.probe_media(f)
         out.append({"name": f.name, "size": f.stat().st_size,
-                    "duration_sec": core.probe_duration(f), "done": done})
+                    "duration_sec": _duration, "recorded": recorded, "done": done})
     return jsonify(out)
 
 
@@ -396,17 +397,19 @@ def api_transcripts():
         if txt is None:
             continue
         meta = core.read_transcript_meta(txt)
+        modified = txt.stat().st_mtime
         out.append({
             "name": folder.name,
             "file": txt.name,
-            "modified": txt.stat().st_mtime,
+            "modified": modified,
+            "recorded": core.recorded_epoch(meta, modified),
             "duration": meta.get("duration"),
             "words": meta.get("words"),
             "language": meta.get("language"),
             "verify": meta.get("verify"),
             "files": _transcript_files(folder),
         })
-    out.sort(key=lambda t: t["modified"], reverse=True)
+    out.sort(key=lambda t: t["recorded"], reverse=True)
     return jsonify(out)
 
 
@@ -428,7 +431,9 @@ def api_transcript(name):
         return jsonify(error="not found"), 404
     text = txt.read_text(encoding="utf-8", errors="replace")
     parsed = core.parse_transcript(text)
-    parsed.update(name=folder.name, file=txt.name, modified=txt.stat().st_mtime,
+    modified = txt.stat().st_mtime
+    parsed.update(name=folder.name, file=txt.name, modified=modified,
+                  recorded=core.recorded_epoch(parsed.get("meta") or {}, modified),
                   files=_transcript_files(folder))
     return jsonify(parsed)
 

@@ -66,6 +66,8 @@ The downloaded app takes the same options (`Mojidori.exe --browser`).
 3. Press **Transcribe**. The bar fills and the percent sits beside it, and the words show up as they are recognized. You can close the window; the work continues and the page picks up where it was.
 4. Open a transcript to **read** it, **copy** it (optionally with a study prompt in front, ready to paste into an AI), or **download** it as text or subtitles.
 
+The date on a transcript is the date stored in the recording. When the file has none, Mojidori uses the file's own date, so a class transcribed later still shows the day it was recorded.
+
 A quiet recording, such as a voice memo from across the room, is turned up before it is transcribed. Pauses and one loud moment do not cancel that boost. It is on by default under **Settings → Audio clean-up**.
 
 Everything else lives behind **Settings**: the engine, a specific model, timestamps, audio clean-up, watch mode, your folders, and appearance. Appearance can follow the computer, or stay on Light, Dark, or Black. Black is pure black, for OLED screens.
