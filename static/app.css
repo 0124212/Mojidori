@@ -178,6 +178,7 @@ a.btn { text-decoration: none; }
 .head-actions { display: flex; align-items: center; gap: 14px; }
 .hint { color: var(--muted); font-size: 12.5px; }
 .hint.center { text-align: center; }
+.wrap-lines { white-space: pre-line; overflow-wrap: anywhere; }
 .empty { color: var(--muted); padding: 14px 0 6px; }
 
 .notice { background: var(--warn-soft); color: var(--warn); border: 1px solid currentColor; border-radius: var(--radius); padding: 12px 16px; }
@@ -246,7 +247,7 @@ a.btn { text-decoration: none; }
 @media (max-width: 560px) { .options { grid-template-columns: 1fr; } }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field-label { font-size: 12px; color: var(--muted); font-weight: 500; }
-select, input[type="password"], input[type="text"], input[type="search"] {
+select, input[type="password"], input[type="text"], input[type="time"], input[type="search"] {
   width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line-strong);
   background: var(--surface); min-height: 38px;
 }

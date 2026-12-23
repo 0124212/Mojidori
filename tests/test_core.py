@@ -232,3 +232,44 @@ def test_failed_transcription_leaves_no_output_folder(tmp_path):
     with pytest.raises(RuntimeError):
         core.transcribe_file(src, out, model_name="tiny", provider="fast")
     assert list(out.iterdir()) == []
+
+
+def test_japanese_then_english_gets_no_second_full_stop():
+    segs = [{"start": 0, "end": 1, "text": "重要です。"}, {"start": 1, "end": 2, "text": "The end."}]
+    assert core._build_paragraphs({"segments": segs}, False) == ["重要です。 The end."]
+
+
+def test_phrase_clips_cut_at_pauses_and_keep_all_the_audio(monkeypatch):
+    from faster_whisper import vad
+    at = lambda *spans: [{"start": a * 16000, "end": b * 16000} for a, b in spans]
+    monkeypatch.setattr(vad, "get_speech_timestamps",
+                        lambda *a: at((1, 4), (6, 7), (8, 12), (13, 14)))
+    # 5 is a cut; 7.5 is too close to it; 12.5 is too close to the end.
+    assert core.phrase_clips([0.0] * 16000 * 15) == [0.0, 5.0, 5.0, 15.0]
+    monkeypatch.setattr(vad, "get_speech_timestamps", lambda *a: [])
+    assert core.phrase_clips([0.0] * 16000 * 2) == [0.0, 2.0], "quiet audio is still sent"
+
+
+def test_mixed_languages_detects_again_as_it_goes(monkeypatch, tmp_path):
+    import sys
+    import types
+    seen = {}
+
+    class FakeModel:
+        def __init__(self, *a, **k):
+            pass
+
+        def transcribe(self, samples, **options):
+            seen.update(options)
+            return iter([]), types.SimpleNamespace(
+                language="ko", language_probability=0.9, duration=1.0)
+
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=FakeModel))
+    monkeypatch.setattr(core, "ensure_fast_model", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(core, "decode_pcm16k", lambda path: [0.0])
+    monkeypatch.setattr(core, "phrase_clips", lambda samples: [0.0, 1.0])
+    run = lambda lang: core.transcribe_via_faster_whisper(
+        tmp_path / "a.wav", language=lang, device="cpu")["language"]
+    assert run(core.MIXED) == "mixed" and seen["language"] is None and seen["multilingual"]
+    assert run("ko") == "ko" and seen["language"] == "ko" and not seen["multilingual"]

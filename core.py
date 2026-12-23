@@ -77,9 +77,13 @@ def _check_cancel(cancel: Optional[threading.Event]) -> None:
     if cancel is not None and cancel.is_set():
         raise Cancelled()
 
+# Not a Whisper code: the built-in engine detects the language again as it goes.
+MIXED = "mixed"
+
 # The ten most-picked languages first, then every other language Whisper knows.
 LANGUAGES = {
     "Auto-detect": None,
+    "Mixed languages": MIXED,
     "English": "en",
     "Spanish": "es",
     "French": "fr",
@@ -851,7 +855,7 @@ def _build_paragraphs(result, include_timestamps: bool, include_segments: bool =
         para_start = 0.0
         for i, (start, end, text) in enumerate(segs):
             gap = start - last_end if i > 0 else 0.0
-            is_end = text.endswith(('.', '!', '?', ':', ';'))
+            is_end = text.endswith(('.', '!', '?', ':', ';', '。', '！', '？'))
             # Break on: long pause, sentence end + short pause, or runaway length
             if buf and (gap > 2.5 or (is_end and gap > 1.2) or len(" ".join(buf)) > 600):
                 raw_paras.append((para_start, " ".join(buf)))
@@ -863,7 +867,7 @@ def _build_paragraphs(result, include_timestamps: bool, include_segments: bool =
                 # new capitalized sentence → restore the period. Lectures rarely
                 # continue mid-sentence with a capital letter.
                 prev = buf[-1]
-                if not prev.endswith(('.', '!', '?', ';', ':', ',')) and text[:1].isupper():
+                if not prev.endswith(('.', '!', '?', ';', ':', ',', '。', '！', '？', '、')) and text[:1].isupper():
                     buf[-1] = prev + '.'
             buf.append(text)
             last_end = end
@@ -1383,6 +1387,24 @@ def ensure_fast_model(
     return box["path"]
 
 
+def phrase_clips(samples, min_clip: float = 3.0) -> List[float]:
+    """[start, end, start, end, …] in seconds, cut in the middle of pauses, so
+    the language is detected per phrase. The clips cover all of the audio: voice
+    detection only picks where to cut, because it misses quiet speech."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    total = len(samples) / WHISPER_RATE
+    speech = get_speech_timestamps(
+        samples, VadOptions(min_silence_duration_ms=300, speech_pad_ms=0))
+    cuts = [0.0]
+    for a, b in zip(speech, speech[1:]):
+        cut = (a["end"] + b["start"]) / 2 / WHISPER_RATE
+        if cut - cuts[-1] >= min_clip and total - cut >= min_clip:
+            cuts.append(cut)
+    cuts.append(total)
+    return [t for pair in zip(cuts, cuts[1:]) for t in pair]
+
+
 def transcribe_via_faster_whisper(
     audio_path: Path,
     model_name: str = "small",
@@ -1406,6 +1428,7 @@ def transcribe_via_faster_whisper(
     except ImportError:
         raise RuntimeError("faster-whisper missing — run: pip install faster-whisper")
 
+    mixed = language == MIXED
     model_dir = ensure_fast_model(model_name, progress_cb, status_cb, cancel)
     _check_cancel(cancel)
 
@@ -1424,7 +1447,9 @@ def transcribe_via_faster_whisper(
         _status("transcribing", 0.0)
         segments_gen, info = fw.transcribe(
             samples,
-            language=language,
+            language=None if mixed else language,
+            multilingual=mixed,
+            clip_timestamps=phrase_clips(samples) if mixed else "0",
             task="transcribe",
             condition_on_previous_text=False,
             compression_ratio_threshold=2.4,
@@ -1450,7 +1475,7 @@ def transcribe_via_faster_whisper(
         _status("transcribing", 1.0)
         return {"text": " ".join(s["text"].strip() for s in segs),
                 "segments": segs,
-                "language": info.language,
+                "language": MIXED if mixed else info.language,
                 "duration": float(info.duration),
                 "device": device}
 

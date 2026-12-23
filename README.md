@@ -102,10 +102,17 @@ Classic Whisper is not installed by default because it needs PyTorch. Add it wit
 ### Extras
 
 - **Watch mode** — switch it on in Settings and, while the page is open, transcription starts by itself whenever new files appear in the `queue/` folder.
+- **Auto transcribe a folder** — pick a recordings folder and a transcripts folder in Settings. While
+  Mojidori is open or minimized, new recordings are transcribed one at a time, and only once an NVIDIA
+  card has been under 40% for two minutes (you can switch that wait off).
+  You can also limit it to certain hours, such as 23:00 to 07:00; the computer has to be awake then. Originals stay where they are,
+  and recordings that already have a transcript are skipped.
 - **Auto-archive** — finished originals move to `archive/`, so nothing is transcribed twice.
 - **Done ping** — set `NTFY_TOPIC` in `.env` and your phone buzzes when a long job finishes.
 - **Uncertain passages** — parts the model was unsure about are listed under the transcript with their timestamps.
-- **99 languages**, detected automatically or chosen by hand.
+- **99 languages**, detected automatically or chosen by hand. Pick **Mixed languages** when a
+  recording switches, say, between Korean, Japanese and English (built-in engine only; the
+  language is detected again at each pause, which takes about twice as long).
 
 ## Where things are saved
 
@@ -177,12 +184,12 @@ pyinstaller mojidori.spec --noconfirm    # result: dist/Mojidori/ (dist/Mojidori
 On Windows, [Inno Setup](https://jrsoftware.org/isinfo.php) turns that folder into the installer:
 
 ```
-iscc /DAppVersion=0.3.2 packaging\windows\mojidori.iss    # result: dist\Mojidori-Setup.exe
+iscc /DAppVersion=0.4.0 packaging\windows\mojidori.iss    # result: dist\Mojidori-Setup.exe
 ```
 
 A file named `portable.txt` next to the program makes it keep its data there, which is all that separates the portable zip from the installed app.
 
-GitHub Actions does all of this on every pull request, then installs the result, opens its window, transcribes a recording with it and uninstalls it. To publish, set `VERSION` and push the matching tag (`v0.3.2`); the builds are attached to a new release.
+GitHub Actions does all of this on every pull request, then installs the result, opens its window, transcribes a recording with it and uninstalls it. To publish, set `VERSION` and push the matching tag (`v0.4.0`); the builds are attached to a new release.
 
 The legacy command-line mode is still there: `python start.py --cli`.
 

@@ -20,3 +20,8 @@ While a file is transcribing, the bar shows the percent and the words appear as 
 Settings → Appearance can follow this computer, or stay on Light, Dark, or Black. Black is pure black, for OLED screens. Light and Dark are unchanged, and they share the same blue accent.
 
 The date on a transcript is the date stored in the recording. When the file has none, Mojidori uses the file's own date, so a class transcribed later still shows the day it was recorded.
+
+New in 0.4.0:
+
+- **Auto transcribe a folder** (in Settings): choose a recordings folder and a transcripts folder, and new recordings queue up and are transcribed one at a time. It can wait until an NVIDIA graphics card is free, and start only between certain hours. Mojidori has to be open or minimized. Original recordings stay where they are.
+- **Mixed languages**: for recordings that switch between Korean, Japanese and English. It takes about twice as long.

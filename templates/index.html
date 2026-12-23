@@ -257,6 +257,30 @@
       <p class="hint">Also picks up files you copy into the queue folder while this page is open.</p>
     </section>
 
+    <section class="group" id="autoGroup">
+      <h3>Auto transcribe</h3>
+      <label class="check"><input type="checkbox" id="auto"> Auto transcribe a folder</label>
+      <label class="hint" for="auto_in">Recordings from</label>
+      <div class="row">
+        <input type="text" id="auto_in" placeholder="Paste a folder path" autocomplete="off" spellcheck="false">
+        <button class="btn small" type="button" data-pick="auto_in" aria-label="Choose the recordings folder">Choose</button>
+      </div>
+      <label class="hint" for="auto_out">Transcripts to</label>
+      <div class="row">
+        <input type="text" id="auto_out" placeholder="Paste a folder path" autocomplete="off" spellcheck="false">
+        <button class="btn small" type="button" data-pick="auto_out" aria-label="Choose the transcripts folder">Choose</button>
+      </div>
+      <label class="check"><input type="checkbox" id="auto_gpu_wait"> Wait until the GPU is free</label>
+      <label class="check"><input type="checkbox" id="auto_hours"> Only start between these hours</label>
+      <div class="row" id="autoHoursRow">
+        <input type="time" id="auto_from" aria-label="Start time">
+        <span class="hint">to</span>
+        <input type="time" id="auto_to" aria-label="End time">
+      </div>
+      <p id="autoStatus" class="hint wrap-lines" aria-live="polite"></p>
+      <p class="hint">Works while Mojidori is open or minimized. Your recordings stay where they are.</p>
+    </section>
+
     <section class="group" id="foldersGroup">
       <h3>Files</h3>
       <p class="hint">Everything is kept in <code id="dataDir"></code></p>

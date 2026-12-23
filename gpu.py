@@ -116,6 +116,20 @@ def describe() -> Dict[str, Any]:
     return card
 
 
+def load() -> Optional[Dict[str, int]]:
+    """How busy the first card is right now, or None if the driver won't say."""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.free",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, errors="replace", timeout=8,
+            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        percent, free = r.stdout.strip().splitlines()[0].split(",")
+        return {"percent": int(percent), "free_mb": int(free)}
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def vram_mb() -> Optional[int]:
     return describe()["vram_mb"] if device_count() else None
 
