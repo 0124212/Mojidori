@@ -105,7 +105,9 @@ Classic Whisper is not installed by default because it needs PyTorch. Add it wit
 - **Auto-archive** — finished originals move to `archive/`, so nothing is transcribed twice.
 - **Done ping** — set `NTFY_TOPIC` in `.env` and your phone buzzes when a long job finishes.
 - **Uncertain passages** — parts the model was unsure about are listed under the transcript with their timestamps.
-- **99 languages**, detected automatically or chosen by hand.
+- **99 languages**, detected automatically or chosen by hand. Pick **Mixed languages** when a
+  recording switches, say, between Korean, Japanese and English (built-in engine only; the
+  language is detected again at each pause, which takes about twice as long).
 
 ## Where things are saved
 

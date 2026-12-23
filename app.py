@@ -334,6 +334,10 @@ def api_transcribe():
         return jsonify(error=f"{PROVIDERS[provider]['label']} needs an API key. "
                              "Add one in Settings.", need_key=provider), 400
 
+    if LANGUAGES[settings["language"]] == core.MIXED and provider != "fast":
+        return jsonify(error="Mixed languages only works with the built-in engine. "
+                             "Switch engine in Settings, or pick one language."), 400
+
     files = get_audio_files(QUEUE_DIR)
     wanted = body.get("files")
     if isinstance(wanted, list):

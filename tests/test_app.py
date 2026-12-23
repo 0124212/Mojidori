@@ -332,3 +332,11 @@ def test_gpu_hint_can_be_dismissed(client):
     assert client.get("/api/settings").get_json()["gpu_hint"] is True
     assert client.post("/api/settings", json={"gpu_hint": False}).get_json()["gpu_hint"] is False
     assert client.post("/api/settings", json={"gpu_hint": "no"}).get_json()["gpu_hint"] is False
+
+
+def test_mixed_languages_needs_the_built_in_engine(client, queue_file, monkeypatch):
+    queue_file("a.wav")
+    monkeypatch.setattr(core, "engine_available", lambda provider: True)
+    r = client.post("/api/transcribe",
+                    json={"settings": {"provider": "local", "language": "Mixed languages"}})
+    assert r.status_code == 400 and "built-in engine" in r.get_json()["error"]
