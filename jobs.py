@@ -50,10 +50,13 @@ class JobManager:
             return self._state["running"]
 
     def start(self, files: List[Path], options: Dict[str, Any],
-              durations: List[Optional[float]] = None) -> Optional[str]:
+              durations: List[Optional[float]] = None,
+              processed_dir: Path = None) -> Optional[str]:
         """Start transcribing `files`. Returns the job id, or None if a job
         is already running. `durations` (seconds, None where unknown) lets the
-        overall progress count a two-hour file for more than a two-minute one."""
+        overall progress count a two-hour file for more than a two-minute one.
+        With `processed_dir` the transcripts go there instead, and the
+        originals stay where they are."""
         with self._lock:
             if self._state["running"]:
                 return None
@@ -72,7 +75,7 @@ class JobManager:
                 files=[{"name": f.name, "status": "queued", "error": None,
                         "transcript": None} for f in files])
             self._thread = threading.Thread(
-                target=self._run, args=(list(files), dict(options)),
+                target=self._run, args=(list(files), dict(options), processed_dir),
                 daemon=True, name="transcribe-job")
             self._thread.start()
             return job_id
@@ -160,7 +163,8 @@ class JobManager:
         with self._lock:
             self._state["files"][index].update(fields)
 
-    def _run(self, files: List[Path], options: Dict[str, Any]) -> None:
+    def _run(self, files: List[Path], options: Dict[str, Any],
+             processed_dir: Optional[Path]) -> None:
         total = len(files)
         done = failed = 0
         try:
@@ -179,7 +183,7 @@ class JobManager:
 
                 try:
                     result = self._transcribe(
-                        src, self.processed_dir, progress_cb=_log,
+                        src, processed_dir or self.processed_dir, progress_cb=_log,
                         status_cb=self._set_status, cancel=self._cancel, **options)
                 except core.Cancelled:
                     _log("[WARN] Cancelled")
@@ -192,14 +196,16 @@ class JobManager:
                     failed += 1
                     continue
 
-                if self.archive_dir is not None:
+                if self.archive_dir is not None and processed_dir is None:
                     try:
                         dest = core.archive_original(src, self.archive_dir)
                         _log(f"[OK] Original archived → archive/{dest.parent.name}/{dest.name}")
                     except Exception as e:
                         _log(f"[WARN] Could not archive original: {e}")
                 stats = result.get("stats", {})
-                self._update_file(i, status="done", transcript=stats.get("name", src.stem),
+                self._update_file(i, status="done",
+                                  # Only transcripts in the app's own folder can be opened in it.
+                                  transcript=None if processed_dir else stats.get("name", src.stem),
                                   duration_min=stats.get("duration_min"),
                                   elapsed_min=stats.get("elapsed_min"),
                                   uncertain=stats.get("uncertain", 0))

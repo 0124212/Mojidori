@@ -257,9 +257,13 @@ function renderSettings() {
     : "Fixed model. Pick Automatic to follow the Fast / Balanced / Best choice again.";
 
   // Toggles
-  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch"]) {
+  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait"]) {
     $("#" + id).checked = !!s[id];
   }
+  for (const id of ["auto_in", "auto_out"]) {
+    if (document.activeElement !== $("#" + id)) $("#" + id).value = s[id];
+  }
+  $("#autoGroup").hidden = !sys.can_open_folders;
   $("#audioOpts").classList.toggle("off", !s.normalize);
   const auto = s.target_dbfs == null;
   $("#targetAuto").checked = auto;
@@ -614,8 +618,22 @@ async function pollStatus() {
   pollTimer = setTimeout(pollStatus, soon ? 0 : (snap && snap.running ? 700 : 3000));
 }
 
+function renderAuto(auto) {
+  if (!state.settings) return;
+  if (state.settings.auto && !auto.on && !("auto" in pendingSettings)) {
+    // Stop was pressed on an automatic job, which switches it off.
+    state.settings.auto = $("#auto").checked = false;
+    toast("Auto transcribe is now off. Switch it back on in Settings.");
+  }
+  const lines = [auto.message + (auto.waiting ? ` ${plural(auto.waiting, "recording")} queued.` : "")];
+  for (const [name, error] of Object.entries(auto.failed)) lines.push(`${name} failed: ${error}`);
+  const text = auto.on ? lines.join("\n") : "";
+  if ($("#autoStatus").textContent !== text) $("#autoStatus").textContent = text;
+}
+
 function applyStatus(snap) {
   state.job = snap;
+  renderAuto(snap.auto);
   appendLog(snap.log || []);
   state.logNext = snap.log_next;
 
@@ -717,7 +735,7 @@ function renderJobDone(job) {
       h("div", { class: "row-main" },
         h("div", { class: "row-title", text: f.name, title: f.name }),
         h("div", { class: "row-sub wrap" + (f.status === "failed" ? " status-err" : ""), text: sub })),
-      f.status === "done" && h("div", { class: "row-actions" },
+      f.status === "done" && f.transcript && h("div", { class: "row-actions" },
         h("button", { class: "btn small" + (done.length === 1 ? " primary" : ""), type: "button",
           text: "Open", onclick: () => openReader(f.transcript) })));
   }));
@@ -977,9 +995,20 @@ function wire() {
   });
 
   $("#model").addEventListener("change", e => setSettings({ model: e.target.value }));
-  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch"]) {
+  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait"]) {
     $("#" + id).addEventListener("change", e => setSettings({ [id]: e.target.checked }));
   }
+  for (const id of ["auto_in", "auto_out"]) {
+    $("#" + id).addEventListener("change", e => setSettings({ [id]: e.target.value }));
+  }
+  $("#autoGroup").addEventListener("click", async e => {
+    const button = e.target.closest("[data-pick]");
+    if (!button) return;
+    try {
+      const { folder } = await api("/api/pick-folder", { method: "POST" });
+      if (folder) setSettings({ [button.dataset.pick]: folder });
+    } catch (err) { toast(err.message, "err"); }
+  });
   $("#targetAuto").addEventListener("change", e => setSettings({ target_dbfs: e.target.checked ? null : -20 }));
   $("#targetDb").addEventListener("input", e => setSettings({ target_dbfs: parseFloat(e.target.value) }));
   $("#saveKey").addEventListener("click", saveKey);

@@ -29,6 +29,7 @@ from core import (
     AUDIO_VIDEO_EXTENSIONS, LANGUAGES, MODEL_SIZES_GB, PROVIDERS, QUALITIES,
     get_audio_files, resolve_api_key, test_api_key,
 )
+from auto import AutoFolder
 from jobs import JobManager
 from paths import (
     APP_VERSION, ARCHIVE_DIR, DATA_DIR, ENV_FILE, FROZEN, PROCESSED_DIR, QUEUE_DIR,
@@ -103,6 +104,10 @@ def _default_settings() -> dict:
         "highpass": True,
         "target_dbfs": None,
         "watch": False,
+        "auto": False,
+        "auto_in": "",
+        "auto_out": "",
+        "auto_gpu_wait": True,
         "prompt": "none",
         "gpu_hint": True,
         "theme": "system",
@@ -122,9 +127,14 @@ def _clean_settings(raw: dict, base: dict) -> dict:
         out["language"] = raw["language"]
     if raw.get("prompt") in PROMPTS or raw.get("prompt") == "none":
         out["prompt"] = raw["prompt"]
-    for key in ("timestamps", "segments", "normalize", "highpass", "watch", "gpu_hint"):
+    for key in ("timestamps", "segments", "normalize", "highpass", "watch", "gpu_hint",
+                "auto", "auto_gpu_wait"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
+    for key in ("auto_in", "auto_out"):
+        if isinstance(raw.get(key), str):
+            # Explorer's "Copy as path" wraps the path in quotes.
+            out[key] = raw[key].strip().strip('"')
     if raw.get("theme") in ("system", "light", "dark", "black"):
         out["theme"] = raw["theme"]
     if "target_dbfs" in raw:
@@ -160,6 +170,13 @@ def save_settings(changes: dict) -> dict:
     tmp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     os.replace(tmp, SETTINGS_FILE)
     return settings
+
+
+def _save_posted(changes: dict) -> dict:
+    """Save settings sent by a page. Only this computer may choose its folders."""
+    if not _is_local_request() and isinstance(changes, dict):
+        changes = {k: v for k, v in changes.items() if not k.startswith("auto")}
+    return save_settings(changes)
 
 
 # ── what this machine can do ────────────────────────────────────────────
@@ -242,7 +259,7 @@ def api_system():
 @app.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
     if request.method == "POST":
-        return jsonify(save_settings(request.get_json(silent=True) or {}))
+        return jsonify(_save_posted(request.get_json(silent=True) or {}))
     return jsonify(load_settings())
 
 
@@ -319,33 +336,23 @@ def api_queue_clear():
 
 # ── the job ─────────────────────────────────────────────────────────────
 
-@app.route("/api/transcribe", methods=["POST"])
-def api_transcribe():
-    """Start transcribing the queue. Body (all optional):
-    {settings: {...changes to save first...}, files: [names to limit to]}"""
-    body = request.get_json(silent=True) or {}
-    settings = save_settings(body["settings"]) if isinstance(body.get("settings"), dict) \
-        else load_settings()
-
+def _engine_problem(settings: dict):
+    """Why these settings can't transcribe, as an error for the page, or None."""
     provider = settings["provider"]
     if not core.engine_available(provider):
-        return jsonify(error=f"{PROVIDERS[provider]['label']} is not installed."), 400
+        return {"error": f"{PROVIDERS[provider]['label']} is not installed."}
     if PROVIDERS[provider]["needs_key"] and not resolve_api_key(provider):
-        return jsonify(error=f"{PROVIDERS[provider]['label']} needs an API key. "
-                             "Add one in Settings.", need_key=provider), 400
-
+        return {"error": f"{PROVIDERS[provider]['label']} needs an API key. "
+                         "Add one in Settings.", "need_key": provider}
     if LANGUAGES[settings["language"]] == core.MIXED and provider != "fast":
-        return jsonify(error="Mixed languages only works with the built-in engine. "
-                             "Switch engine in Settings, or pick one language."), 400
+        return {"error": "Mixed languages only works with the built-in engine. "
+                         "Switch engine in Settings, or pick one language."}
+    return None
 
-    files = get_audio_files(QUEUE_DIR)
-    wanted = body.get("files")
-    if isinstance(wanted, list):
-        files = [f for f in files if f.name in set(wanted)]
-    if not files:
-        return jsonify(error="Add an audio or video file first."), 400
 
-    options = {
+def _job_options(settings: dict) -> dict:
+    provider = settings["provider"]
+    return {
         "model_name": core.resolve_model(provider, settings["model"], settings["quality"]),
         "language": LANGUAGES.get(settings["language"]),
         "normalize": settings["normalize"],
@@ -355,6 +362,50 @@ def api_transcribe():
         "target_dbfs": settings["target_dbfs"],
         "highpass": settings["highpass"],
     }
+
+
+def _start_auto(file: Path, out_dir: Path):
+    settings = load_settings()
+    problem = _engine_problem(settings)
+    if problem:
+        return None, problem["error"]
+    job = jobs.start([file], _job_options(settings), processed_dir=out_dir)
+    return job, None if job else "Transcribing now."
+
+
+auto = AutoFolder(load_settings, lambda: jobs, _start_auto)
+
+
+@app.route("/api/pick-folder", methods=["POST"])
+def api_pick_folder():
+    if not _is_local_request():
+        abort(403)
+    try:
+        return jsonify(folder=desktop.pick_folder())
+    except desktop.WindowUnavailable:
+        return jsonify(error="Paste the folder's path into the box instead."), 409
+
+
+@app.route("/api/transcribe", methods=["POST"])
+def api_transcribe():
+    """Start transcribing the queue. Body (all optional):
+    {settings: {...changes to save first...}, files: [names to limit to]}"""
+    body = request.get_json(silent=True) or {}
+    settings = _save_posted(body["settings"]) if isinstance(body.get("settings"), dict) \
+        else load_settings()
+
+    problem = _engine_problem(settings)
+    if problem:
+        return jsonify(problem), 400
+
+    files = get_audio_files(QUEUE_DIR)
+    wanted = body.get("files")
+    if isinstance(wanted, list):
+        files = [f for f in files if f.name in set(wanted)]
+    if not files:
+        return jsonify(error="Add an audio or video file first."), 400
+
+    options = _job_options(settings)
     job_id = jobs.start(files, options, durations=[core.probe_duration(f) for f in files])
     if job_id is None:
         return jsonify(error="A transcription is already running."), 409
@@ -363,6 +414,9 @@ def api_transcribe():
 
 @app.route("/api/cancel", methods=["POST"])
 def api_cancel():
+    # Otherwise the recording that was just stopped would start again by itself.
+    if auto.job and jobs.running and jobs.snapshot()["id"] == auto.job:
+        save_settings({"auto": False})
     return jsonify(cancelling=jobs.cancel())
 
 
@@ -372,7 +426,8 @@ def api_status():
         since = max(0, int(request.args.get("since", 0)))
     except ValueError:
         since = 0
-    return jsonify(jobs.snapshot(since))
+    return jsonify({**jobs.snapshot(since),
+                    "auto": {**auto.status, "on": load_settings()["auto"]}})
 
 
 # ── transcripts ─────────────────────────────────────────────────────────
@@ -700,6 +755,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, ui: str = "window") -> None
         print(f"  Port {port} is in use by another program — using {chosen} instead.")
     app.config["LOCAL_ONLY"] = host in LOOPBACK_HOSTS
     gpu.tidy()
+    auto.start_thread()
     # Looking for a GPU can take seconds; do it now rather than on the first
     # page load.
     threading.Thread(target=_providers_info, daemon=True).start()

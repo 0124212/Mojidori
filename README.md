@@ -102,6 +102,10 @@ Classic Whisper is not installed by default because it needs PyTorch. Add it wit
 ### Extras
 
 - **Watch mode** — switch it on in Settings and, while the page is open, transcription starts by itself whenever new files appear in the `queue/` folder.
+- **Auto transcribe a folder** — pick a recordings folder and a transcripts folder in Settings. While
+  Mojidori is open or minimized, new recordings are transcribed one at a time, and only once an NVIDIA
+  card has been under 40% for two minutes (you can switch that wait off). Originals stay where they are,
+  and recordings that already have a transcript are skipped.
 - **Auto-archive** — finished originals move to `archive/`, so nothing is transcribed twice.
 - **Done ping** — set `NTFY_TOPIC` in `.env` and your phone buzzes when a long job finishes.
 - **Uncertain passages** — parts the model was unsure about are listed under the transcript with their timestamps.

@@ -261,6 +261,17 @@ def window_open() -> bool:
     return _window is not None and _shown.is_set()
 
 
+def pick_folder() -> Optional[str]:
+    """Ask for a folder. None if the user backs out; needs the app's window."""
+    if not window_open():
+        raise WindowUnavailable("no window to ask from")
+    import webview
+    # pywebview 5 has only the older name.
+    kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+    chosen = _window.create_file_dialog(kind)
+    return chosen[0] if chosen else None
+
+
 def focus() -> bool:
     """Bring the window to the front (a second launch asks for this)."""
     window = _window
