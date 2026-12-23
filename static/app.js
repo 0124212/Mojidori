@@ -257,12 +257,13 @@ function renderSettings() {
     : "Fixed model. Pick Automatic to follow the Fast / Balanced / Best choice again.";
 
   // Toggles
-  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait"]) {
+  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait", "auto_hours"]) {
     $("#" + id).checked = !!s[id];
   }
-  for (const id of ["auto_in", "auto_out"]) {
+  for (const id of ["auto_in", "auto_out", "auto_from", "auto_to"]) {
     if (document.activeElement !== $("#" + id)) $("#" + id).value = s[id];
   }
+  $("#autoHoursRow").hidden = !s.auto_hours;
   $("#autoGroup").hidden = !sys.can_open_folders;
   $("#audioOpts").classList.toggle("off", !s.normalize);
   const auto = s.target_dbfs == null;
@@ -995,11 +996,11 @@ function wire() {
   });
 
   $("#model").addEventListener("change", e => setSettings({ model: e.target.value }));
-  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait"]) {
+  for (const id of ["timestamps", "segments", "normalize", "highpass", "watch", "auto", "auto_gpu_wait", "auto_hours"]) {
     $("#" + id).addEventListener("change", e => setSettings({ [id]: e.target.checked }));
   }
-  for (const id of ["auto_in", "auto_out"]) {
-    $("#" + id).addEventListener("change", e => setSettings({ [id]: e.target.value }));
+  for (const id of ["auto_in", "auto_out", "auto_from", "auto_to"]) {
+    $("#" + id).addEventListener("change", e => e.target.value || !e.target.matches("[type=time]") ? setSettings({ [id]: e.target.value }) : renderSettings());
   }
   $("#autoGroup").addEventListener("click", async e => {
     const button = e.target.closest("[data-pick]");

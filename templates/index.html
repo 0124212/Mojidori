@@ -271,6 +271,12 @@
         <button class="btn small" type="button" data-pick="auto_out" aria-label="Choose the transcripts folder">Choose</button>
       </div>
       <label class="check"><input type="checkbox" id="auto_gpu_wait"> Wait until the GPU is free</label>
+      <label class="check"><input type="checkbox" id="auto_hours"> Only start between these hours</label>
+      <div class="row" id="autoHoursRow">
+        <input type="time" id="auto_from" aria-label="Start time">
+        <span class="hint">to</span>
+        <input type="time" id="auto_to" aria-label="End time">
+      </div>
       <p id="autoStatus" class="hint wrap-lines" aria-live="polite"></p>
       <p class="hint">Works while Mojidori is open or minimized. Your recordings stay where they are.</p>
     </section>

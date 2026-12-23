@@ -9,11 +9,12 @@ without slowing down whatever else is using the graphics card.
 - A recording is taken once it has stopped changing. Recordings already in the folder count.
 - Originals are never moved or deleted. A recording that already has a transcript is skipped.
 - GPU free = under 40% for 2 minutes, with enough free graphics memory for the model.
+- Optional hours (added on request): recordings queue up and only start inside them; overnight spans work.
 - One recording per job, so the GPU is checked again before each one. A running one is finished.
 - A failed file shows its error and is not retried until it changes or the switch is turned off and on.
 - Pressing Stop on an automatic job turns the switch off, or it would start again by itself.
 
-**Not included:** subfolders, schedules, several folder pairs, tray, start with the computer.
+**Not included:** subfolders, several folder pairs, tray, start with the computer.
 
 **Approaches**
 1. A thread in the app's own server, feeding the existing `JobManager` (chosen: one job at a time is already enforced there).

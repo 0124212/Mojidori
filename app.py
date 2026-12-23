@@ -108,6 +108,9 @@ def _default_settings() -> dict:
         "auto_in": "",
         "auto_out": "",
         "auto_gpu_wait": True,
+        "auto_hours": False,
+        "auto_from": "23:00",
+        "auto_to": "07:00",
         "prompt": "none",
         "gpu_hint": True,
         "theme": "system",
@@ -128,13 +131,16 @@ def _clean_settings(raw: dict, base: dict) -> dict:
     if raw.get("prompt") in PROMPTS or raw.get("prompt") == "none":
         out["prompt"] = raw["prompt"]
     for key in ("timestamps", "segments", "normalize", "highpass", "watch", "gpu_hint",
-                "auto", "auto_gpu_wait"):
+                "auto", "auto_gpu_wait", "auto_hours"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
     for key in ("auto_in", "auto_out"):
         if isinstance(raw.get(key), str):
             # Explorer's "Copy as path" wraps the path in quotes.
             out[key] = raw[key].strip().strip('"')
+    for key in ("auto_from", "auto_to"):
+        if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", str(raw.get(key))):
+            out[key] = raw[key]
     if raw.get("theme") in ("system", "light", "dark", "black"):
         out["theme"] = raw["theme"]
     if "target_dbfs" in raw:

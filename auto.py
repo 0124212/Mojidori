@@ -16,6 +16,13 @@ CALM_SEC = 120        # how long the GPU must stay free
 BUSY_PERCENT = 40     # an ordinary desktop idles at 10-36%
 
 
+def in_hours(clock: str, start: str, end: str) -> bool:
+    """Whether HH:MM `clock` is in the span, which may run past midnight."""
+    if start <= end:
+        return start <= clock < end or start == end
+    return clock >= start or clock < end
+
+
 class AutoFolder:
     """`start(file, out_dir)` returns (job id, None) or (None, why not)."""
 
@@ -69,6 +76,8 @@ class AutoFolder:
             return self._say("Up to date. New recordings start on their own.")
         if not ready:
             return self._say("Checking that new recordings have finished copying.", count)
+        if s["auto_hours"] and not in_hours(time.strftime("%H:%M"), s["auto_from"], s["auto_to"]):
+            return self._say(f"Waiting until {s['auto_from']}.", count)
         if s["auto_gpu_wait"]:
             wait = self._gpu_wait(s, now)
             if wait:

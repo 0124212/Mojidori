@@ -4,7 +4,7 @@ import app as app_module
 import core
 import gpu
 import paths
-from auto import AutoFolder
+from auto import AutoFolder, in_hours
 
 
 @pytest.fixture
@@ -148,3 +148,25 @@ def test_gpu_load_reads_the_driver(monkeypatch):
     assert gpu.load() == {"percent": 37, "free_mb": 9000}
     Result.stdout = "[N/A], 9000\n"
     assert gpu.load() is None
+
+
+def test_hours_may_run_past_midnight():
+    assert in_hours("23:00", "23:00", "07:00") and in_hours("06:59", "23:00", "07:00")
+    assert not in_hours("07:00", "23:00", "07:00") and not in_hours("12:00", "23:00", "07:00")
+    assert in_hours("10:00", "09:00", "17:00") and not in_hours("17:00", "09:00", "17:00")
+    assert in_hours("12:00", "08:00", "08:00"), "the same time twice means all day"
+
+
+def test_recordings_queue_until_the_chosen_hours(setup, client, monkeypatch):
+    src, out, _, auto, run = setup
+    clock = ["12:00"]
+    monkeypatch.setattr("auto.time.strftime", lambda *a: clock[0])
+    saved = client.post("/api/settings", json={"auto_hours": True, "auto_from": "22:30", "auto_to": "25:00"}).get_json()
+    assert saved["auto_from"] == "22:30" and saved["auto_to"] == "07:00"
+    (src / "a.wav").write_bytes(b"RIFF")
+    (src / "b.wav").write_bytes(b"RIFF")
+    run(400)
+    assert auto.status["message"] == "Waiting until 22:30." and auto.status["waiting"] == 2
+    clock[0] = "22:30"
+    run(400)
+    assert done(out, "a") and done(out, "b")
